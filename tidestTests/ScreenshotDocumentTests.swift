@@ -138,6 +138,42 @@ final class ScreenshotDocumentTests: XCTestCase {
         XCTAssertNotEqual(try pixelData(document.render()), thin)
     }
 
+    func testWrappedTextExportKeepsEveryLineAndItsWidthThroughUndo() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+        let document = ScreenshotDocument(image: try XCTUnwrap(context.makeImage()), canvasSize: CGSize(width: 300, height: 300))
+        document.selection = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let annotation = ScreenshotAnnotation(tool: .text, points: [CGPoint(x: 20, y: 30)], color: .black, width: 3,
+            text: "FIRST Tidest wraps every word without hiding the beginning or the LAST", fontSize: 18, textWidth: 110)
+        document.checkpoint()
+        document.annotations = [annotation]
+        XCTAssertEqual(annotation.frame.width, 110)
+        XCTAssertGreaterThan(annotation.frame.height, 80)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
+        var rowBands = 0, previousHadInk = false
+        for y in 0..<300 {
+            var rowHasInk = false
+            for x in 0..<300 {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                if color.redComponent < 0.4 {
+                    rowHasInk = true
+                    XCTAssertGreaterThanOrEqual(x, 20)
+                    XCTAssertLessThan(x, 130, "Wrapped text must not extend beyond its recorded width")
+                }
+            }
+            if rowHasInk && !previousHadInk { rowBands += 1 }
+            previousHadInk = rowHasInk
+        }
+        XCTAssertGreaterThanOrEqual(rowBands, 5, "Export must include the wrapped lines, not just the first line")
+        let before = try pixelData(document.render())
+        document.undo()
+        document.redo()
+        XCTAssertEqual(document.annotations.first?.textWidth, 110)
+        XCTAssertEqual(try pixelData(document.render()), before)
+    }
+
     func testStrongerMosaicRemovesMoreSpatialDetailWithoutChangingExterior() throws {
         let source = try makeGradientImage()
         let document = ScreenshotDocument(image: source, canvasSize: CGSize(width: 240, height: 120))

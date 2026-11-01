@@ -102,7 +102,7 @@ final class ScreenshotController: NSObject {
             panel.setAccessibilityIdentifier("screenshotOverlay")
             let editor = ScreenshotEditorView(frame: CGRect(origin: .zero, size: capture.frame.size),
                                               image: capture.image, windowRects: capture.windowRects,
-                                              settings: settings)
+                                              settings: settings, safeAreaInsets: capture.safeAreaInsets, topOcclusion: capture.topOcclusion)
             editor.onCancel = { [weak self] in self?.dismiss() }
             editor.onCopy = { [weak self] image in self?.copy(image) }
             editor.onSave = { [weak self, weak panel] image in self?.save(image, from: panel) }
@@ -130,30 +130,25 @@ final class ScreenshotController: NSObject {
 
     private func copy(_ image: CGImage) {
         guard isPresented, !isChoosingFile else { return }
-        let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-        guard let data else { showExportFailure("暂时无法复制截图，请再试一次。"); return }
-        let pasteboard = NSPasteboard.general
-        let item = NSPasteboardItem()
-        item.setData(data, forType: .png)
-        // Keep the previous clipboard until a complete image is available.
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects([item]) else {
+        guard ScreenshotImageExport.copy(image) else {
             showExportFailure("暂时无法复制截图，请再试一次。")
             return
         }
+        let screen = panels.first(where: { !$0.selectionLocked })?.screen
         dismiss()
+        ScreenshotToast.shared.showCopied(on: screen)
     }
 
     private func save(_ image: CGImage, from sourcePanel: ScreenshotOverlayPanel?) {
         guard isPresented, !isChoosingFile else { return }
-        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+        guard let data = ScreenshotImageExport.pngData(for: image) else {
             showExportFailure("暂时无法保存截图，请再试一次。")
             return
         }
         let dialog = NSSavePanel()
         dialog.allowedContentTypes = [.png]
         dialog.canCreateDirectories = true
-        dialog.nameFieldStringValue = ScreenshotController.defaultFilename()
+        dialog.nameFieldStringValue = ScreenshotImageExport.defaultFilename()
         dialog.title = settings.text("保存截图")
         dialog.prompt = settings.text("保存")
         let currentGeneration = generation
@@ -223,15 +218,8 @@ final class ScreenshotController: NSObject {
         if let editor = selected?.contentView { selected?.makeFirstResponder(editor) }
     }
 
-    private static func defaultFilename() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return "Tidest \(formatter.string(from: Date())).png"
-    }
-
     #if DEBUG
-    func showPreview() {
+    func showPreview(fullDisplay: Bool = false) {
         guard !isPresented, let screen = NSScreen.main else { return }
         previousApplication = NSWorkspace.shared.frontmostApplication
         beginSession()
@@ -243,8 +231,8 @@ final class ScreenshotController: NSObject {
         context.scaleBy(x: scale, y: scale)
         context.setFillColor(NSColor(calibratedRed: 0.12, green: 0.22, blue: 0.3, alpha: 1).cgColor)
         context.fill(CGRect(origin: .zero, size: size))
-        let sampleWindow = CGRect(x: size.width * 0.15, y: size.height * 0.22,
-                                  width: size.width * 0.62, height: size.height * 0.6)
+        let sampleWindow = fullDisplay ? CGRect(origin: .zero, size: size) :
+            CGRect(x: size.width * 0.15, y: size.height * 0.22, width: size.width * 0.62, height: size.height * 0.6)
         context.setFillColor(NSColor(calibratedWhite: 0.96, alpha: 1).cgColor)
         context.fill(sampleWindow)
         context.setFillColor(NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.28, alpha: 1).cgColor)
@@ -256,7 +244,8 @@ final class ScreenshotController: NSObject {
                                 width: sampleWindow.width * (index == 0 ? 0.35 : 0.4), height: index == 0 ? 16 : 9))
         }
         guard let image = context.makeImage() else { dismiss(); return }
-        show([ScreenshotDisplayCapture(frame: screen.frame, image: image, windowRects: [sampleWindow])])
+        show([ScreenshotDisplayCapture(frame: screen.frame, image: image, windowRects: [sampleWindow],
+            safeAreaInsets: screen.safeAreaInsets, topOcclusion: ScreenshotCaptureGeometry.topOcclusion(screen: screen))])
     }
     #endif
 }

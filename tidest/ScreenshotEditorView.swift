@@ -3,7 +3,7 @@ import AppKit
 /// One display's frozen image and its editing controls. All geometry is in
 /// screen-local points with AppKit's bottom-left origin; only export uses pixels.
 @MainActor
-final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
+final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     private static let accent = NSColor(srgbRed: 0, green: 0.96, blue: 0.63, alpha: 1)
     var onCopy: ((CGImage) -> Void)?
     var onSave: ((CGImage) -> Void)?
@@ -15,6 +15,8 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
     private let settings: AppSettings
     private let frozenImage: NSImage
     private let windowRects: [CGRect]
+    private let displaySafeAreaInsets: NSEdgeInsets
+    private let topOcclusion: CGRect?
     private var hoverRect: CGRect?
     private var tool = ScreenshotTool.select
     private var color = NSColor.systemRed
@@ -27,7 +29,7 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
     private var originalSelection: CGRect?
     private var originalAnnotations: [ScreenshotAnnotation] = []
     private var gesture: Gesture?
-    private var textField: NSTextField?
+    private var textInput: NSTextView?
     private var textOrigin = CGPoint.zero
     private let toolbar = NSView()
     private let optionsToolbar = NSView()
@@ -42,12 +44,15 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
     private var dragHasCheckpoint = false
 
     private enum Gesture {
-        case selection, moveSelection, resize(Int), draw, moveAnnotation(Int)
+        case selection, moveSelection, resize(Int, CGPoint), draw, moveAnnotation(Int)
     }
 
-    init(frame: NSRect, image: CGImage, windowRects: [CGRect], settings: AppSettings) {
+    init(frame: NSRect, image: CGImage, windowRects: [CGRect], settings: AppSettings,
+         safeAreaInsets: NSEdgeInsets = NSEdgeInsets(), topOcclusion: CGRect? = nil) {
         self.settings = settings
         self.windowRects = windowRects
+        displaySafeAreaInsets = safeAreaInsets
+        self.topOcclusion = topOcclusion
         document = ScreenshotDocument(image: image, canvasSize: frame.size)
         frozenImage = NSImage(cgImage: image, size: frame.size)
         super.init(frame: frame)
@@ -100,17 +105,25 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
             context.restoreGState()
         }
         Self.accent.setStroke()
+        // Keep the outside of the stroke on the real capture boundary.
+        // Only the small handles may move to avoid the display edge or notch.
         let outline = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
         outline.lineWidth = 1
         outline.stroke()
-        if document.selection != nil {
-            for point in ScreenshotGeometry.handles(for: rect) {
-                let handle = NSBezierPath(roundedRect: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6), xRadius: 1, yRadius: 1)
-                NSColor.white.setFill()
-                handle.fill()
-                Self.accent.setStroke()
-                handle.stroke()
-            }
+        let handles = NSBezierPath()
+        for segments in selectionHandleSegments(for: rect) {
+            for segment in segments { handles.appendRect(segment) }
+        }
+        Self.accent.setFill()
+        handles.fill()
+        if let input = textInput {
+            let strokeWidth = 1 / (window?.backingScaleFactor ?? 1)
+            let box = NSBezierPath(roundedRect: input.frame.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2), xRadius: 4, yRadius: 4)
+            NSColor(srgbRed: 0.94, green: 0.95, blue: 0.96, alpha: 0.96).setFill()
+            box.fill()
+            Self.accent.setStroke()
+            box.lineWidth = strokeWidth
+            box.stroke()
         }
         if let selectedAnnotation, let annotation = document.annotations.first(where: { $0.id == selectedAnnotation }) {
             NSColor.white.setStroke()
@@ -123,6 +136,44 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         drawBadge("\(Int(pixels.width)) × \(Int(pixels.height))", near: rect)
     }
 
+    private var visibleControlsBounds: CGRect {
+        CGRect(x: bounds.minX + displaySafeAreaInsets.left,
+               y: bounds.minY + displaySafeAreaInsets.bottom,
+               width: bounds.width - displaySafeAreaInsets.left - displaySafeAreaInsets.right,
+               height: bounds.height - displaySafeAreaInsets.top - displaySafeAreaInsets.bottom)
+    }
+
+    private func selectionHandleSegments(for selection: CGRect) -> [[CGRect]] {
+        // The outline occupies the outermost point. Handles touch its inner
+        // edge, including on a window that does not reach the display edge.
+        let inner = selection.insetBy(dx: 1, dy: 1)
+        guard inner.width > 0, inner.height > 0 else { return Array(repeating: [], count: 8) }
+        let horizontal = CGSize(width: min(16, inner.width), height: min(4, inner.height))
+        let vertical = CGSize(width: min(4, inner.width), height: min(16, inner.height))
+        func h(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: horizontal) }
+        func v(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: vertical) }
+        let rightH = inner.maxX - horizontal.width, rightV = inner.maxX - vertical.width
+        let topH = inner.maxY - horizontal.height, topV = inner.maxY - vertical.height
+        let handles = [
+            [h(inner.minX, inner.minY), v(inner.minX, inner.minY)],
+            [h(inner.midX - horizontal.width / 2, inner.minY)],
+            [h(rightH, inner.minY), v(rightV, inner.minY)],
+            [v(rightV, inner.midY - vertical.height / 2)],
+            [h(rightH, topH), v(rightV, topV)],
+            [h(inner.midX - horizontal.width / 2, topH)],
+            [h(inner.minX, topH), v(inner.minX, topV)],
+            [v(inner.minX, inner.midY - vertical.height / 2)]
+        ]
+        return handles.map { segments in
+            if let occlusion = topOcclusion?.insetBy(dx: -1, dy: -1),
+               segments.contains(where: { $0.intersects(occlusion) }) {
+                let top = segments.map(\.maxY).max()!
+                return segments.map { $0.offsetBy(dx: 0, dy: occlusion.minY - top) }
+            }
+            return segments
+        }
+    }
+
     private func drawHint(_ text: String) {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.white]
         let size = (text as NSString).size(withAttributes: attributes)
@@ -133,8 +184,10 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
     private func drawBadge(_ text: String, near rect: CGRect) {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white]
         let size = (text as NSString).size(withAttributes: attributes)
-        let x = min(max(6, rect.minX), max(6, bounds.width - size.width - 16))
-        let y = rect.maxY + 6 + size.height + 8 < bounds.maxY ? rect.maxY + 6 : max(6, rect.maxY - size.height - 12)
+        let visible = visibleControlsBounds
+        let x = min(max(visible.minX + 6, rect.minX), max(visible.minX + 6, visible.maxX - size.width - 16))
+        // Keep a label placed inside the crop below the top handle's filled arm.
+        let y = rect.maxY + 6 + size.height + 8 < visible.maxY ? rect.maxY + 6 : max(visible.minY + 6, rect.maxY - size.height - 16)
         let box = CGRect(x: x, y: y, width: size.width + 12, height: size.height + 8)
         NSColor.black.withAlphaComponent(0.75).setFill()
         NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
@@ -171,8 +224,13 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
             return
         }
         guard let selection = document.selection else { return }
-        if let handle = ScreenshotGeometry.handles(for: selection).firstIndex(where: { hypot($0.x - point.x, $0.y - point.y) <= 8 }) {
-            gesture = .resize(handle)
+        let visibleHandles = selectionHandleSegments(for: selection)
+        if let handle = visibleHandles.firstIndex(where: { segments in
+            segments.contains(where: { $0.insetBy(dx: -4, dy: -4).contains(point) })
+        }) {
+            let originalHandle = ScreenshotGeometry.handles(for: selection)[handle]
+            let offset = CGPoint(x: originalHandle.x - point.x, y: originalHandle.y - point.y)
+            gesture = .resize(handle, offset)
             return
         }
         guard selection.contains(point) else {
@@ -190,6 +248,11 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
                 gesture = .moveAnnotation(index)
             } else {
                 selectedAnnotation = nil
+                if event.clickCount == 2 {
+                    gesture = nil
+                    copyImage()
+                    return
+                }
                 gesture = .moveSelection
             }
         } else if tool == .text {
@@ -226,9 +289,10 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
                 annotation.translate(by: actual)
                 return annotation
             }
-        case .resize(let handle):
+        case .resize(let handle, let offset):
             guard let originalSelection else { return }
-            document.selection = ScreenshotGeometry.resized(originalSelection, handle: handle, to: point, within: bounds)
+            let target = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+            document.selection = ScreenshotGeometry.resized(originalSelection, handle: handle, to: target, within: bounds)
         case .draw:
             guard let index = document.annotations.indices.last, let selection = document.selection else { return }
             let end = CGPoint(x: min(max(point.x, selection.minX), selection.maxX), y: min(max(point.y, selection.minY), selection.maxY))
@@ -287,7 +351,7 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
 
     override func keyDown(with event: NSEvent) {
         let command = event.modifierFlags.contains(.command)
-        if event.keyCode == 53 { onCancel?(); return }
+        if event.keyCode == 53 { cancelOperation(nil); return }
         if command && event.charactersIgnoringModifiers?.lowercased() == "z" {
             if event.modifierFlags.contains(.shift) { redo() } else { undo() }
             return
@@ -299,51 +363,93 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         super.keyDown(with: event)
     }
 
-    override func cancelOperation(_ sender: Any?) { onCancel?() }
+    override func cancelOperation(_ sender: Any?) {
+        if textInput != nil { finishText(commit: false) }
+        else { onCancel?() }
+    }
+
+    private var textInputPadding: CGSize {
+        CGSize(width: min(6, (document.selection?.width ?? 0) / 4),
+               height: min(4, (document.selection?.height ?? 0) / 4))
+    }
 
     private func beginText(at point: CGPoint) {
         guard let selection = document.selection else { return }
         selectedAnnotation = nil
-        textOrigin = CGPoint(x: min(point.x, max(selection.minX, selection.maxX - 80)),
-                             y: max(selection.minY, min(point.y - 22, selection.maxY - 30)))
-        let field = NSTextField(frame: CGRect(x: textOrigin.x, y: textOrigin.y,
-                                             width: max(40, selection.maxX - textOrigin.x), height: max(28, fontSize + 10)))
-        field.font = .systemFont(ofSize: fontSize)
-        field.textColor = color
-        field.backgroundColor = NSColor.black.withAlphaComponent(0.55)
-        field.isBordered = true
-        field.focusRingType = .none
-        field.placeholderString = "Text"
-        field.delegate = self
-        field.setAccessibilityIdentifier("screenshotTextInput")
-        addSubview(field)
-        textField = field
-        window?.makeFirstResponder(field)
+        let width = min(120, selection.width)
+        let origin = CGPoint(x: min(max(point.x, selection.minX), selection.maxX - width),
+                             y: min(max(point.y, selection.minY), selection.maxY))
+        let input = NSTextView(frame: CGRect(origin: origin, size: CGSize(width: width, height: 0)))
+        input.isRichText = false
+        input.importsGraphics = false
+        input.allowsUndo = true
+        input.drawsBackground = false
+        input.isHorizontallyResizable = false
+        input.isVerticallyResizable = false
+        input.textContainerInset = textInputPadding
+        input.textContainer?.lineFragmentPadding = 0
+        input.textContainer?.widthTracksTextView = true
+        input.textContainer?.heightTracksTextView = false
+        input.typingAttributes = ScreenshotAnnotation.textAttributes(fontSize: fontSize, color: color)
+        input.font = .systemFont(ofSize: fontSize)
+        input.textColor = color
+        input.insertionPointColor = Self.accent
+        input.selectedTextAttributes = [.backgroundColor: Self.accent.withAlphaComponent(0.2)]
+        input.delegate = self
+        input.setAccessibilityIdentifier("screenshotTextInput")
+        input.setAccessibilityLabel(settings.text("文字"))
+        addSubview(input)
+        textInput = input
+        layoutTextInput()
+        window?.makeFirstResponder(input)
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    func textDidChange(_ notification: Notification) {
+        layoutTextInput()
+    }
+
+    private func layoutTextInput() {
+        guard let input = textInput, let selection = document.selection else { return }
+        let padding = textInputPadding
+        let natural = ScreenshotAnnotation.textSize(input.string, fontSize: fontSize, width: .greatestFiniteMagnitude)
+        let x = input.frame.minX
+        let width = min(max(120, natural.width + 2 * padding.width + 2), selection.maxX - x)
+        let content = ScreenshotAnnotation.textSize(input.string, fontSize: fontSize, width: width - 2 * padding.width)
+        let height = content.height + 2 * padding.height
+        let y = min(max(input.frame.maxY - height, selection.minY), selection.maxY - height)
+        input.frame = CGRect(x: x, y: y, width: width, height: height)
+        input.textContainer?.containerSize = CGSize(width: width - 2 * padding.width, height: .greatestFiniteMagnitude)
+        textOrigin = CGPoint(x: x + padding.width, y: y + padding.height)
+        needsDisplay = true
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             commitText()
             window?.makeFirstResponder(self)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            textField?.removeFromSuperview()
-            textField = nil
-            window?.makeFirstResponder(self)
+            cancelOperation(textView)
             return true
         }
         return false
     }
 
     private func commitText() {
-        guard let field = textField else { return }
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        textField = nil
-        field.removeFromSuperview()
-        if !text.isEmpty {
+        finishText(commit: true)
+    }
+
+    private func finishText(commit: Bool) {
+        guard let input = textInput else { return }
+        let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        textInput = nil
+        window?.makeFirstResponder(self)
+        input.removeFromSuperview()
+        if commit && !text.isEmpty {
             document.checkpoint()
-            let annotation = ScreenshotAnnotation(tool: .text, points: [textOrigin], color: color, width: lineWidth, text: text, fontSize: fontSize)
+            let annotation = ScreenshotAnnotation(tool: .text, points: [textOrigin], color: color, width: lineWidth,
+                text: text, fontSize: fontSize, textWidth: input.frame.width - 2 * textInputPadding.width)
             document.annotations.append(annotation)
             selectedAnnotation = annotation.id
         }
@@ -510,6 +616,7 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         button.imagePosition = .imageOnly
         let english = Bundle(for: AppSettings.self).path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:))
         button.toolTip = english?.localizedString(forKey: key, value: nil, table: nil)
+        if identifier == "screenshotCopy" { button.toolTip = "Copy to Clipboard" }
         button.setAccessibilityLabel(settings.text(key))
         button.setAccessibilityIdentifier(identifier)
         return button
@@ -563,20 +670,16 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         rebuildOptions(for: optionsTool)
         optionsToolbar.isHidden = hidden || optionsTool == nil
         if let selection = document.selection {
-            let hasOptions = !optionsToolbar.isHidden
-            let totalHeight = toolbarSize.height + (hasOptions ? optionsSize.height + 6 : 0)
-            let below = selection.minY - totalHeight - 10
-            let bottom = max(6, below >= 6 ? below : min(bounds.height - totalHeight - 6, selection.maxY + 10))
-            let width = min(bounds.width - 12, toolbarSize.width)
-            let x = max(6, min(selection.maxX - width, bounds.width - width - 6))
-            toolbar.frame = CGRect(x: x, y: bottom + (hasOptions ? optionsSize.height + 6 : 0), width: width, height: toolbarSize.height)
+            let visible = visibleControlsBounds
+            let width = min(visible.width - 24, toolbarSize.width)
+            toolbar.frame = CGRect(x: visible.midX - width / 2, y: visible.minY + 20, width: width, height: toolbarSize.height)
             toolbar.layoutSubtreeIfNeeded()
-            if hasOptions {
+            if !optionsToolbar.isHidden {
                 let anchor = toolButtons[optionsTool ?? .select]!
                 let center = anchor.convert(anchor.bounds, to: self).midX
-                let optionsWidth = min(optionsSize.width, bounds.width - 12)
-                let optionsX = max(6, min(center - optionsWidth / 2, bounds.width - optionsWidth - 6))
-                optionsToolbar.frame = CGRect(x: optionsX, y: bottom, width: optionsWidth, height: optionsSize.height)
+                let optionsWidth = min(optionsSize.width, visible.width - 24)
+                let optionsX = max(visible.minX + 12, min(center - optionsWidth / 2, visible.maxX - optionsWidth - 12))
+                optionsToolbar.frame = CGRect(x: optionsX, y: toolbar.frame.maxY + 6, width: optionsWidth, height: optionsSize.height)
             }
             setAccessibilityValue("\(Int(selection.width)) × \(Int(selection.height))")
         }
@@ -616,7 +719,7 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         let palette: [NSColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .white, .black]
         guard palette.indices.contains(sender.tag) else { return }
         color = palette[sender.tag]
-        textField?.textColor = color
+        textInput?.textColor = color
         changeSelectedStyle()
         refresh()
     }
@@ -625,8 +728,8 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
         switch optionsTool {
         case .text:
             fontSize = [CGFloat(18), 24, 32][sender.tag]
-            textField?.font = .systemFont(ofSize: fontSize)
-            textField?.frame.size.height = max(28, fontSize + 10)
+            textInput?.font = .systemFont(ofSize: fontSize)
+            layoutTextInput()
         case .mosaic:
             mosaicBlockSize = [CGFloat(12), 24, 36][sender.tag]
         default:
@@ -691,8 +794,108 @@ final class ScreenshotEditorView: NSView, NSTextFieldDelegate {
     @objc private func cancel() { onCancel?() }
 }
 
-private final class ScreenshotToolbarButton: NSButton {
+final class ScreenshotToolbarButton: NSButton {
+    var hoverColor: NSColor?
     // AppKit otherwise adds symbol-specific optical insets outside the size
     // constraints. Our square background and hit area use the constrained frame.
     override var alignmentRectInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
+
+    private var tooltipText: String?
+    private var tooltipTracking: NSTrackingArea?
+    private var tooltipTask: Task<Void, Never>?
+    private var tooltipPanel: NSPanel?
+
+    // Native help windows sit behind the screen-saver-level capture panel.
+    // Keep the familiar property, but show our hint above its owning window.
+    override var toolTip: String? {
+        get { tooltipText }
+        set {
+            tooltipText = newValue
+            setAccessibilityHelp(newValue)
+            hideTooltip()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tooltipTracking { removeTrackingArea(tooltipTracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tooltipTracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if let hoverColor { layer?.backgroundColor = hoverColor.cgColor }
+        hideTooltip()
+        tooltipTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            self?.showTooltip()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if hoverColor != nil { layer?.backgroundColor = NSColor.clear.cgColor }
+        hideTooltip()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        hideTooltip()
+        super.mouseDown(with: event)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        hideTooltip()
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func showTooltip() {
+        guard let text = tooltipText, !text.isEmpty, !isHiddenOrHasHiddenAncestor,
+              let owner = window, owner.isVisible else { return }
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .white
+        let size = CGSize(width: ceil(label.fittingSize.width) + 16, height: ceil(label.fittingSize.height) + 12)
+        let view = NSView(frame: CGRect(origin: .zero, size: size))
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 5
+        view.layer?.backgroundColor = NSColor(srgbRed: 0.055, green: 0.075, blue: 0.095, alpha: 0.98).cgColor
+        view.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        view.layer?.borderWidth = 1
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.helpTag)
+        view.setAccessibilityLabel(text)
+        view.setAccessibilityIdentifier("screenshotTooltip")
+        label.frame = view.bounds.insetBy(dx: 8, dy: 6)
+        view.addSubview(label)
+        let anchor = owner.convertToScreen(convert(bounds, to: nil))
+        let visible = owner.screen?.visibleFrame ?? owner.frame
+        let x = min(max(anchor.midX - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8)
+        let y = anchor.maxY + size.height + 8 <= visible.maxY ? anchor.maxY + 8 : anchor.minY - size.height - 8
+        let panel = NSPanel(contentRect: CGRect(x: x, y: max(visible.minY + 8, y), width: size.width, height: size.height),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.contentView = view
+        tooltipPanel = panel
+        owner.addChildWindow(panel, ordered: .above)
+        panel.orderFrontRegardless()
+    }
+
+    private func hideTooltip() {
+        tooltipTask?.cancel()
+        tooltipTask = nil
+        if let panel = tooltipPanel {
+            panel.parent?.removeChildWindow(panel)
+            panel.close()
+        }
+        tooltipPanel = nil
+    }
 }

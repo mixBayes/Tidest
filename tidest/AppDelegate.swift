@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if arguments.contains("--ui-preview-screenshot") {
-            screenshot.showPreview()
+            screenshot.showPreview(fullDisplay: arguments.contains("--ui-preview-screenshot-full-display"))
             return
         }
         if arguments.contains("--ui-preview-switcher") {

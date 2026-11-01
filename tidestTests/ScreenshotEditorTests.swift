@@ -4,6 +4,288 @@ import XCTest
 
 @MainActor
 final class ScreenshotEditorTests: XCTestCase {
+    func testFullDisplayControlsStayVisibleWithoutCroppingTheImage() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let insets = NSEdgeInsets(top: 32, left: 0, bottom: 0, right: 0)
+        let (window, editor) = try makeEditor(windowRect: bounds, safeAreaInsets: insets,
+            topOcclusion: CGRect(x: 450, y: 668, width: 100, height: 32), backgroundColor: .black)
+        defer { window.close() }
+        let point = CGPoint(x: 500, y: 350)
+        let handles = [CGPoint(x: 9, y: 3), CGPoint(x: 500, y: 3), CGPoint(x: 991, y: 3), CGPoint(x: 997, y: 350),
+                       CGPoint(x: 991, y: 697), CGPoint(x: 500, y: 665), CGPoint(x: 9, y: 697), CGPoint(x: 3, y: 350)]
+        editor.updateWindowHighlight(at: point)
+        XCTAssertNil(editor.selectedRect)
+        for confirmed in [false, true] {
+            if confirmed {
+                editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+                editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window))
+                XCTAssertEqual(editor.selectedRect, bounds)
+            }
+            for handle in handles {
+                let color = try pixel(at: handle, in: editor)
+                XCTAssertGreaterThan(color.greenComponent, color.redComponent + 0.3, "Solid green handle at \(handle), confirmed: \(confirmed)")
+                XCTAssertGreaterThan(color.blueComponent, color.redComponent + 0.2)
+            }
+        }
+        for point in [CGPoint(x: 100, y: 0.5), CGPoint(x: 100, y: 699.5), CGPoint(x: 0.5, y: 100), CGPoint(x: 999.5, y: 100)] {
+            let color = try pixel(at: point, in: editor)
+            XCTAssertGreaterThan(color.greenComponent, color.redComponent + 0.3)
+        }
+        let image = try XCTUnwrap(editor.document.render())
+        XCTAssertEqual(image.width, 1000)
+        XCTAssertEqual(image.height, 700)
+        let output = try XCTUnwrap(NSBitmapImageRep(cgImage: image).colorAt(x: 4, y: 4)?.usingColorSpace(.deviceRGB))
+        XCTAssertLessThan(output.greenComponent, 0.05, "Selection controls must not appear in the exported image")
+    }
+
+    func testSolidHandlesStayInsidePartialSelectionAndTurnAtEveryCorner() throws {
+        let rect = CGRect(x: 100, y: 150, width: 700, height: 400)
+        let (window, editor) = try makeEditor(windowRect: rect, backgroundColor: .black)
+        defer { window.close() }
+        editor.updateWindowHighlight(at: CGPoint(x: 450, y: 350))
+        let arms = [CGPoint(x: 112, y: 153), CGPoint(x: 103, y: 162),
+                    CGPoint(x: 788, y: 153), CGPoint(x: 797, y: 162),
+                    CGPoint(x: 788, y: 547), CGPoint(x: 797, y: 538),
+                    CGPoint(x: 112, y: 547), CGPoint(x: 103, y: 538),
+                    CGPoint(x: 450, y: 153), CGPoint(x: 450, y: 547),
+                    CGPoint(x: 103, y: 350), CGPoint(x: 797, y: 350)]
+        for point in arms {
+            let color = try pixel(at: point, in: editor)
+            XCTAssertGreaterThan(color.greenComponent, color.redComponent + 0.3, "Filled handle arm at \(point)")
+        }
+        let empty = [CGPoint(x: 112, y: 162), CGPoint(x: 788, y: 162),
+                     CGPoint(x: 788, y: 538), CGPoint(x: 112, y: 538),
+                     CGPoint(x: 450, y: 149), CGPoint(x: 450, y: 551),
+                     CGPoint(x: 99, y: 350), CGPoint(x: 801, y: 350)]
+        for point in empty {
+            XCTAssertLessThan(try pixel(at: point, in: editor).greenComponent, 0.05,
+                "The corner interior and area outside the capture boundary stay clear at \(point)")
+        }
+    }
+
+    func testLongHandleEndsResizeWithoutJumpingAndNotchMidpointStaysCentered() throws {
+        let (window, editor) = try makeEditor(topOcclusion: CGRect(x: 450, y: 668, width: 100, height: 32), backgroundColor: .black)
+        defer { window.close() }
+        let cases: [(CGPoint, CGPoint, CGRect)] = [
+            (CGPoint(x: 507, y: 665), CGPoint(x: 507, y: 615), CGRect(x: 0, y: 0, width: 1000, height: 650)),
+            (CGPoint(x: 984, y: 697), CGPoint(x: 904, y: 647), CGRect(x: 0, y: 0, width: 920, height: 650)),
+            (CGPoint(x: 997, y: 685), CGPoint(x: 917, y: 635), CGRect(x: 0, y: 0, width: 920, height: 650)),
+            (CGPoint(x: 997, y: 357), CGPoint(x: 917, y: 377), CGRect(x: 0, y: 0, width: 920, height: 700))
+        ]
+        for (start, end, expected) in cases {
+            editor.document.selection = editor.bounds
+            editor.mouseDown(with: try event(.leftMouseDown, at: start, in: window))
+            editor.mouseDragged(with: try event(.leftMouseDragged, at: end, in: window))
+            editor.mouseUp(with: try event(.leftMouseUp, at: end, in: window))
+            XCTAssertEqual(editor.selectedRect, expected)
+        }
+    }
+
+    func testInitialBorderFollowsWindowEdgesInsteadOfTheScreenSafeArea() throws {
+        let rect = CGRect(x: 1, y: 1, width: 998, height: 698)
+        let (window, editor) = try makeEditor(windowRect: rect, safeAreaInsets: .init(top: 32, left: 0, bottom: 0, right: 0), backgroundColor: .black)
+        defer { window.close() }
+        editor.updateWindowHighlight(at: CGPoint(x: 500, y: 350))
+        for point in [CGPoint(x: 100, y: 1.5), CGPoint(x: 100, y: 698.5), CGPoint(x: 1.5, y: 100), CGPoint(x: 998.5, y: 100)] {
+            let color = try pixel(at: point, in: editor)
+            XCTAssertGreaterThan(color.greenComponent, color.redComponent + 0.3, "Outline must touch the actual window at \(point)")
+        }
+        for point in [CGPoint(x: 100, y: 4), CGPoint(x: 100, y: 664), CGPoint(x: 4, y: 100), CGPoint(x: 996, y: 100)] {
+            XCTAssertLessThan(try pixel(at: point, in: editor).greenComponent, 0.05, "The former inset outline must be absent")
+        }
+    }
+
+    func testVisibleFullDisplayHandleResizesByThePointerDelta() throws {
+        let (window, editor) = try makeEditor(safeAreaInsets: .init(top: 32, left: 0, bottom: 0, right: 0))
+        defer { window.close() }
+        editor.document.selection = editor.bounds
+        let start = CGPoint(x: 991, y: 697)
+        let end = CGPoint(x: 911, y: 647)
+        editor.mouseDown(with: try event(.leftMouseDown, at: start, in: window))
+        editor.mouseDragged(with: try event(.leftMouseDragged, at: end, in: window))
+        editor.mouseUp(with: try event(.leftMouseUp, at: end, in: window))
+        XCTAssertEqual(editor.selectedRect, CGRect(x: 0, y: 0, width: 920, height: 650))
+    }
+
+    func testTextInputStartsCompactGrowsAndShrinksWithItsContents() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        editor.document.selection = selection
+        let field = try beginText(at: CGPoint(x: 200, y: 400), in: window, editor: editor)
+        XCTAssertEqual(field.frame.width, 120)
+        XCTAssertFalse(field.drawsBackground)
+        let initialHeight = field.frame.height
+        for text in ["Tidest", "Tidest screenshot notes — 文字测试 👋", String(repeating: "Long text ", count: 30), "Short"] {
+            field.string = text
+            editor.textDidChange(Notification(name: NSText.didChangeNotification, object: field))
+            let box = field.frame
+            XCTAssertTrue(selection.contains(box))
+            if text.count < 10 {
+                XCTAssertEqual(box.width, 120, "Short labels keep the default width")
+            } else if text.count < 100 {
+                XCTAssertGreaterThan(box.width, 120)
+                let measured = (text as NSString).size(withAttributes: [.font: try XCTUnwrap(field.font)])
+                XCTAssertGreaterThan(field.frame.width, measured.width, "The whole label and caret must fit")
+            } else {
+                XCTAssertEqual(box.maxX, selection.maxX, "Long labels stop growing at the selection edge")
+                XCTAssertGreaterThan(box.height, initialHeight * 2, "Long labels wrap and expand vertically")
+                let container = try XCTUnwrap(field.textContainer)
+                let layout = try XCTUnwrap(field.layoutManager)
+                layout.ensureLayout(for: container)
+                XCTAssertEqual(layout.glyphRange(for: container).length, layout.numberOfGlyphs)
+                XCTAssertLessThanOrEqual(layout.usedRect(for: container).maxY, field.frame.height - 8)
+                XCTAssertEqual(field.bounds.origin, .zero, "The text view must not scroll any text out of view")
+                XCTAssertNil(field.enclosingScrollView)
+            }
+        }
+        XCTAssertEqual(field.frame.width, 120, "Deleting text restores the compact width")
+        XCTAssertEqual(field.frame.height, initialHeight)
+        let color = try pixel(at: CGPoint(x: field.frame.maxX - 10, y: field.frame.midY), in: editor)
+        XCTAssertGreaterThan(color.redComponent, 0.88)
+        XCTAssertLessThan(color.redComponent, 0.98, "Empty input space has a light gray editing background")
+        XCTAssertTrue(editor.document.annotations.isEmpty, "Typing must remain an uncommitted draft")
+    }
+
+    func testTextInputNearSelectionCornerFitsAfterFontChanges() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        editor.document.selection = selection
+        let field = try beginText(at: CGPoint(x: 785, y: 165), in: window, editor: editor)
+        field.string = "A longer text label"
+        for (index, size) in [(0, 18), (2, 32), (1, 24)] {
+            let button = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotFontSize\(index)" } as? NSButton)
+            button.performClick(nil)
+            XCTAssertEqual(field.font?.pointSize, CGFloat(size))
+            XCTAssertTrue(selection.contains(field.frame))
+        }
+    }
+
+    func testEscapeDiscardsOnlyTextAcrossEveryEscapeEntryPoint() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        editor.document.selection = selection
+        let annotation = ScreenshotAnnotation(tool: .rectangle, points: [CGPoint(x: 150, y: 200), CGPoint(x: 200, y: 250)], color: .red, width: 3)
+        editor.document.annotations = [annotation]
+        var cancellations = 0
+        editor.onCancel = { cancellations += 1 }
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        for route in 0..<3 {
+            let field = try beginText(at: CGPoint(x: 400, y: 400), in: window, editor: editor)
+            field.string = "Discard this draft"
+            switch route {
+            case 0: editor.keyDown(with: escape)
+            case 1: editor.cancelOperation(nil)
+            default:
+                XCTAssertTrue(editor.textView(field, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+            }
+            XCTAssertNil(field.superview)
+            XCTAssertEqual(cancellations, 0)
+            XCTAssertEqual(editor.selectedRect, selection)
+            XCTAssertEqual(editor.document.annotations.map(\.id), [annotation.id])
+            XCTAssertFalse(editor.document.canUndo, "Discarding a draft must not add undo history")
+        }
+        editor.keyDown(with: escape)
+        XCTAssertEqual(cancellations, 1, "Escape without a draft exits the screenshot")
+    }
+
+    func testReturnCommitsTextWithoutFinishingTheScreenshot() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        editor.document.selection = editor.bounds
+        let field = try beginText(at: CGPoint(x: 200, y: 400), in: window, editor: editor)
+        field.string = "Tidest notes"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: field))
+        let expectedOrigin = CGPoint(x: field.frame.minX + 6, y: field.frame.minY + 4)
+        var copies = 0
+        editor.onCopy = { _ in copies += 1 }
+        XCTAssertTrue(editor.textView(field, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertNil(field.superview)
+        XCTAssertEqual(editor.document.annotations.first?.text, "Tidest notes")
+        XCTAssertEqual(editor.document.annotations.first?.points, [expectedOrigin])
+        XCTAssertEqual(copies, 0)
+        XCTAssertTrue(editor.document.canUndo)
+    }
+
+    func testToolbarStaysBottomCenteredAndOptionsOpenAboveIt() throws {
+        let (window, editor) = try makeEditor(safeAreaInsets: .init(top: 32, left: 0, bottom: 0, right: 0))
+        defer { window.close() }
+        let toolbar = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotToolbar" })
+        let secondary = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotOptionsToolbar" })
+        var previous: CGRect?
+        for rect in [editor.bounds, CGRect(x: 100, y: 150, width: 400, height: 250)] {
+            editor.document.selection = rect
+            for tool in [0, 1, 5, 6, 0] {
+                let button = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotTool\(tool)" } as? NSButton)
+                button.performClick(nil)
+                editor.layoutSubtreeIfNeeded()
+                XCTAssertEqual(toolbar.frame.midX, 500)
+                XCTAssertEqual(toolbar.frame.minY, 20)
+                if let previous { XCTAssertEqual(toolbar.frame, previous) }
+                previous = toolbar.frame
+                if tool != 0 {
+                    XCTAssertEqual(secondary.frame.minY, toolbar.frame.maxY + 6)
+                    XCTAssertTrue(editor.bounds.contains(secondary.frame))
+                }
+            }
+        }
+    }
+
+    func testDoubleClickDetectedWindowCopiesItsSelectionOnce() throws {
+        let rect = CGRect(x: 100, y: 150, width: 700, height: 400)
+        let (window, editor) = try makeEditor(windowRect: rect)
+        defer { window.close() }
+        var copies: [CGImage] = []
+        editor.onCopy = { copies.append($0) }
+        let point = CGPoint(x: 600, y: 400)
+        for count in [1, 2] {
+            editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window, clickCount: count))
+            editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window, clickCount: count))
+        }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(copies.first?.width, 700)
+        XCTAssertEqual(copies.first?.height, 400)
+    }
+
+    func testDoubleClickSelectionIncludesAnnotations() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        editor.document.selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        editor.document.annotations = [ScreenshotAnnotation(tool: .rectangle, points: [CGPoint(x: 200, y: 250), CGPoint(x: 400, y: 350)], color: .red, width: 6)]
+        var copied: CGImage?
+        editor.onCopy = { copied = $0 }
+        editor.mouseDown(with: try event(.leftMouseDown, at: CGPoint(x: 700, y: 450), in: window, clickCount: 2))
+        let image = try XCTUnwrap(copied)
+        let red = try XCTUnwrap(NSBitmapImageRep(cgImage: image).colorAt(x: 200, y: 200)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(red.redComponent, 0.95)
+        XCTAssertLessThan(red.greenComponent, 0.1)
+        XCTAssertEqual(editor.document.annotations.count, 1)
+    }
+
+    func testDoubleClickDoesNotFinishAnnotationResizeOrDrawing() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        editor.document.selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        editor.document.annotations = [ScreenshotAnnotation(tool: .rectangle, points: [CGPoint(x: 300, y: 250), CGPoint(x: 500, y: 350)], color: .red, width: 3)]
+        var copies = 0
+        editor.onCopy = { _ in copies += 1 }
+        for point in [CGPoint(x: 350, y: 300), CGPoint(x: 100, y: 150), CGPoint(x: 900, y: 650)] {
+            editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window, clickCount: 2))
+            editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window, clickCount: 2))
+        }
+        for tool in [1, 5] {
+            let button = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotTool\(tool)" } as? NSButton)
+            button.performClick(nil)
+            let point = CGPoint(x: 700, y: 450)
+            editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window, clickCount: 2))
+            editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window, clickCount: 2))
+        }
+        XCTAssertEqual(copies, 0)
+    }
+
     func testInitialWindowHighlightClickAndDragUseTheSameBounds() throws {
         let rect = CGRect(x: 100, y: 150, width: 700, height: 400)
         let (clickWindow, clickEditor) = try makeEditor(windowRect: rect)
@@ -168,24 +450,35 @@ final class ScreenshotEditorTests: XCTestCase {
         XCTAssertEqual(editor.document.annotations[0].mosaicBlockSize, 24)
     }
 
-    private func makeEditor(language: AppLanguage = .simplifiedChinese, windowRect: CGRect? = nil) throws -> (NSWindow, ScreenshotEditorView) {
+    private func beginText(at point: CGPoint, in window: NSWindow, editor: ScreenshotEditorView) throws -> NSTextView {
+        let button = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotTool5" } as? NSButton)
+        button.performClick(nil)
+        editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+        editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window))
+        return try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotTextInput" } as? NSTextView)
+    }
+
+    private func makeEditor(language: AppLanguage = .simplifiedChinese, windowRect: CGRect? = nil,
+                            safeAreaInsets: NSEdgeInsets = NSEdgeInsets(), topOcclusion: CGRect? = nil,
+                            backgroundColor: NSColor = .white) throws -> (NSWindow, ScreenshotEditorView) {
         let frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
         let context = try XCTUnwrap(CGContext(data: nil, width: 1000, height: 700, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(NSColor.white.cgColor)
+        context.setFillColor(backgroundColor.cgColor)
         context.fill(frame)
         let settings = AppSettings(defaults: UserDefaults(suiteName: "ScreenshotEditorTests.\(UUID().uuidString)")!, persistChanges: false)
         settings.language = language
-        let editor = ScreenshotEditorView(frame: frame, image: try XCTUnwrap(context.makeImage()), windowRects: [windowRect ?? frame], settings: settings)
+        let editor = ScreenshotEditorView(frame: frame, image: try XCTUnwrap(context.makeImage()), windowRects: [windowRect ?? frame],
+            settings: settings, safeAreaInsets: safeAreaInsets, topOcclusion: topOcclusion)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = editor
         return (window, editor)
     }
 
-    private func event(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) throws -> NSEvent {
+    private func event(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow, clickCount: Int = 1) throws -> NSEvent {
         try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 1,
-                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1))
     }
 
     private func snapshot(_ view: NSView) throws -> NSBitmapImageRep {

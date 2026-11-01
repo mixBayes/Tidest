@@ -36,10 +36,11 @@ struct ScreenshotAnnotation {
     var width: CGFloat
     var text = ""
     var fontSize: CGFloat
+    var textWidth: CGFloat?
     var mosaicBlockSize: CGFloat
 
     init(tool: ScreenshotTool, points: [CGPoint], color: NSColor, width: CGFloat, text: String = "",
-         fontSize: CGFloat = 18, mosaicBlockSize: CGFloat = 24) {
+         fontSize: CGFloat = 18, textWidth: CGFloat? = nil, mosaicBlockSize: CGFloat = 24) {
         id = UUID()
         self.tool = tool
         self.points = points
@@ -47,12 +48,17 @@ struct ScreenshotAnnotation {
         self.width = width
         self.text = text
         self.fontSize = fontSize
+        self.textWidth = textWidth
         self.mosaicBlockSize = mosaicBlockSize
     }
 
     var frame: CGRect {
         guard let first = points.first else { return .zero }
         if tool == .text {
+            if let textWidth {
+                return CGRect(origin: first, size: CGSize(width: textWidth,
+                    height: Self.textSize(text, fontSize: fontSize, width: textWidth).height))
+            }
             let size = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)])
             return CGRect(origin: first, size: CGSize(width: max(20, size.width), height: max(24, size.height)))
         }
@@ -61,6 +67,25 @@ struct ScreenshotAnnotation {
 
     mutating func translate(by delta: CGPoint) {
         points = points.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+    }
+
+    static func textAttributes(fontSize: CGFloat, color: NSColor) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        return [.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: color, .paragraphStyle: paragraph]
+    }
+
+    static func textSize(_ text: String, fontSize: CGFloat, width: CGFloat) -> CGSize {
+        let storage = NSTextStorage(string: text.isEmpty ? " " : text,
+                                    attributes: textAttributes(fontSize: fontSize, color: .black))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(containerSize: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        layout.ensureLayout(for: container)
+        let size = layout.usedRect(for: container).size
+        return CGSize(width: ceil(size.width), height: ceil(size.height))
     }
 }
 
@@ -192,9 +217,13 @@ final class ScreenshotDocument {
             if annotation.points.count == 1 { context.addLine(to: CGPoint(x: start.x + 0.1, y: start.y)) }
             context.strokePath()
         case .text:
-            (annotation.text as NSString).draw(at: start, withAttributes: [
-                .font: NSFont.systemFont(ofSize: annotation.fontSize), .foregroundColor: annotation.color
-            ])
+            let attributes = ScreenshotAnnotation.textAttributes(fontSize: annotation.fontSize, color: annotation.color)
+            if annotation.textWidth != nil {
+                NSAttributedString(string: annotation.text, attributes: attributes).draw(with: annotation.frame,
+                    options: [.usesLineFragmentOrigin, .usesFontLeading])
+            } else {
+                (annotation.text as NSString).draw(at: start, withAttributes: attributes)
+            }
         case .mosaic:
             drawMosaic(in: annotation.frame, blockSize: annotation.mosaicBlockSize, context: context)
         }

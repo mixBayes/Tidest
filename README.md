@@ -35,7 +35,9 @@ Press **Option + A** or choose **Screenshot** from the menu bar. Drag to select 
 
 Use the icon-only toolbar to add rectangles, ellipses, arrows, freehand strokes, text, or mosaic. Selecting a tool opens its options: colors and stroke widths for shapes, colors and font sizes for text, or three strengths for mosaic. Mosaic starts at the medium strength with larger blocks. Selecting an existing annotation opens its own options. Use undo or redo to revise your edits; the selection tool lets you move or delete an annotation.
 
-Choose **Done** or press **Enter** to copy the image; Enter while entering text edits the text. **Save** writes a PNG to a location you choose, and **Float** opens a movable, resizable floating reference. Press **Esc** to cancel without changing the clipboard. Canceling the save dialog returns to editing.
+The main toolbar stays centered at the bottom of the current display, with tool options above it. Full-display selection outlines and resize handles stay inside the visible screen area, clear of the camera cutout; the exported selection retains its original bounds.
+
+Choose **Done** or press **Enter** to copy the image; with the selection tool, double-click inside the selection to copy and finish. Double-click a highlighted window to select and copy it directly. Enter while entering text edits the text. **Save** writes a PNG to a location you choose, and **Float** opens a movable, resizable floating reference. Its title shows the Tidest icon, with **Copy** and **Save** buttons on the right; **Command+C** and **Command+S** work while it is focused. Floating-image exports keep the original resolution after resizing, and copying, saving, or canceling Save keeps the floating window open. Press **Esc** to cancel a screenshot without changing the clipboard. Canceling the screenshot save dialog returns to editing.
 
 ### Switch windows
 

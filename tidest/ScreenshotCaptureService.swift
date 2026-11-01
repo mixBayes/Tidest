@@ -5,6 +5,8 @@ struct ScreenshotDisplayCapture {
     let frame: CGRect
     let image: CGImage
     let windowRects: [CGRect]
+    let safeAreaInsets: NSEdgeInsets
+    let topOcclusion: CGRect?
 }
 
 enum ScreenshotCaptureError: Error {
@@ -29,6 +31,13 @@ nonisolated enum ScreenshotCaptureGeometry {
 
     static func pixelSize(pointSize: CGSize, scale: CGFloat) -> CGSize {
         CGSize(width: (pointSize.width * scale).rounded(), height: (pointSize.height * scale).rounded())
+    }
+
+    @MainActor static func topOcclusion(screen: NSScreen) -> CGRect? {
+        guard let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
+              screen.safeAreaInsets.top > 0, !left.isEmpty, !right.isEmpty, right.minX > left.maxX else { return nil }
+        return CGRect(x: left.maxX - screen.frame.minX, y: screen.frame.height - screen.safeAreaInsets.top,
+                      width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
     }
 }
 
@@ -67,7 +76,7 @@ enum ScreenshotCaptureService {
                 windowRects: windows.compactMap {
                     ScreenshotCaptureGeometry.localWindowRect($0, screenFrame: screen.frame,
                                                              primaryScreenTop: mainScreen.frame.maxY)
-                }))
+                }, safeAreaInsets: screen.safeAreaInsets, topOcclusion: ScreenshotCaptureGeometry.topOcclusion(screen: screen)))
         }
         guard !captures.isEmpty else { throw ScreenshotCaptureError.noDisplays }
         return captures
