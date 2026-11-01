@@ -1,8 +1,6 @@
 import AppKit
 import ApplicationServices
-#if DEBUG
 import OSLog
-#endif
 
 nonisolated struct LayoutDisplay: Identifiable, Equatable, Sendable {
     let id: UInt32
@@ -69,9 +67,8 @@ nonisolated struct LayoutBatchResult: Sendable {
 @MainActor
 final class MultiWindowLayoutService {
     private let catalog = WindowCatalog()
-    #if DEBUG
+    private var verificationTask: Task<Void, Never>?
     private static let diagnostics = Logger(subsystem: "com.mixbayes.tidest", category: "QuickLayout")
-    #endif
 
     func choices() async -> [LayoutWindowChoice] {
         guard AXIsProcessTrusted() else { return [] }
@@ -93,7 +90,98 @@ final class MultiWindowLayoutService {
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    func stop() { catalog.stop() }
+    func stop() {
+        verificationTask?.cancel()
+        verificationTask = nil
+        catalog.stop()
+    }
+
+    /// Observe once after the caller has finished its UI animations. Never
+    /// activate, raise or reposition a window while checking the final result.
+    func verifyAfterCompletion(_ outcomes: [LayoutWindowOutcome], topology: [LayoutDisplay]) {
+        verificationTask?.cancel()
+        guard !outcomes.isEmpty else { return }
+        verificationTask = Task { [weak self] in
+            // The dock's closing animation takes 0.18 seconds. Let the window
+            // server finish that and the preceding application switches first.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            guard LayoutDisplay.current() == topology else {
+                Self.diagnostics.warning("Layout verification unavailable reason=displayChanged")
+                return
+            }
+            guard AXIsProcessTrusted() else {
+                Self.diagnostics.warning("Layout verification unavailable reason=permissionDenied")
+                return
+            }
+            let validIDs = Set(outcomes.filter { self.identityMatches($0.choice) }.map(\.id))
+            let ownProcessID = ProcessInfo.processInfo.processIdentifier
+            let task = Task.detached(priority: .utility) {
+                let stack = Self.verificationWindowStack()
+                return outcomes.map { outcome in
+                    let window = outcome.choice.window
+                    AXUIElementSetMessagingTimeout(window.element, 0.15)
+                    let identityValid = validIDs.contains(outcome.id) &&
+                        window.captureID != nil && AXAccess.windowID(window.element) == window.captureID
+                    let frame: CGRect?
+                    if identityValid, !Task.isCancelled {
+                        frame = AXAccess.frame(window.element)
+                    } else { frame = nil }
+                    return (outcome, frame, Self.verificationFindings(for: outcome, actual: frame,
+                        stack: stack, ownProcessID: ownProcessID))
+                }
+            }
+            let results = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled else { return }
+            for (outcome, frame, findings) in results where !findings.reasons.isEmpty {
+                let blockers = findings.occluders.map { "\($0.id):\($0.processID)" }.joined(separator: ",")
+                Self.diagnostics.warning("Layout verification mismatch window=\(outcome.id.uuidString, privacy: .public) pid=\(outcome.choice.window.processID) captureID=\(outcome.choice.window.captureID ?? 0) status=\(outcome.status.rawValue, privacy: .public) reasons=\(findings.reasons.joined(separator: ","), privacy: .public) requested=\(String(describing: outcome.requested), privacy: .public) actual=\(String(describing: frame), privacy: .public) occluders(window:pid)=\(blockers, privacy: .public)")
+            }
+        }
+    }
+
+    func logUnresolvedWindow(_ saved: SavedPinnedWindow, requested: CGRect) {
+        Self.diagnostics.warning("Layout verification mismatch window=\(saved.id.uuidString, privacy: .public) pid=\(saved.processID ?? 0) captureID=\(saved.captureID ?? 0) reasons=unresolvedWindow requested=\(String(describing: requested), privacy: .public)")
+    }
+
+    // Pure comparison keeps rounding, missing observations and stacking order
+    // testable without moving any real windows or requesting permissions.
+    nonisolated static func verificationFindings(for outcome: LayoutWindowOutcome, actual: CGRect?,
+        stack: [WindowLayoutService.ScreenWindow]?, ownProcessID: pid_t)
+        -> (reasons: [String], occluders: [WindowLayoutService.ScreenWindow]) {
+        var reasons: [String] = outcome.status.isSuccess ? [] : ["placementFailed"]
+        if let actual {
+            if !sameFrame(actual, outcome.requested) { reasons.append("frameMismatch") }
+        } else { reasons.append("frameUnavailable") }
+        guard let stack else { return (reasons + ["windowListUnavailable"], []) }
+        guard let number = outcome.choice.window.captureID else { return (reasons + ["windowIdentityUnavailable"], []) }
+        guard let target = stack.first(where: { $0.id == number && $0.processID == outcome.choice.window.processID })
+        else { return (reasons + ["notOnScreen"], []) }
+        // Ignore shadows and the two-point frame tolerance along shared edges.
+        let content = (actual ?? target.frame).insetBy(dx: 2, dy: 2)
+        let occluders = stack.filter {
+            let overlap = content.intersection($0.frame.insetBy(dx: 2, dy: 2))
+            return $0.order < target.order && $0.layer == 0 && $0.processID != ownProcessID &&
+                !overlap.isNull && overlap.width > 2 && overlap.height > 2
+        }
+        if !occluders.isEmpty { reasons.append("windowAheadOverlaps") }
+        return (reasons, occluders)
+    }
+
+    private nonisolated static func verificationWindowStack() -> [WindowLayoutService.ScreenWindow]? {
+        guard let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return entries.enumerated().compactMap { order, info in
+            guard let id = info[kCGWindowNumber as String] as? UInt32,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32,
+                  let layer = info[kCGWindowLayer as String] as? Int,
+                  layer == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  !frame.isEmpty else { return nil }
+            return WindowLayoutService.ScreenWindow(id: id, processID: pid, frame: frame, layer: layer, order: order)
+        }
+    }
 
     func reveal(_ outcomes: [LayoutWindowOutcome], topology: [LayoutDisplay]) async {
         let choices = outcomes.filter { $0.status.isSuccess }.map(\.choice)
@@ -104,15 +192,8 @@ final class MultiWindowLayoutService {
             guard !Task.isCancelled, AXIsProcessTrusted(), LayoutDisplay.current() == topology else { return }
             guard isAvailableForReveal(choice), activated.insert(choice.window.processID).inserted,
                   let app = NSRunningApplication(processIdentifier: choice.window.processID) else { continue }
-            if Self.isSettable(choice.window.element, kAXMainAttribute) == true {
-                _ = AXUIElementSetAttributeValue(choice.window.element, kAXMainAttribute as CFString, kCFBooleanTrue)
-            }
-            let application = AXUIElementCreateApplication(choice.window.processID)
-            AXUIElementSetMessagingTimeout(application, 0.15)
-            // Accessibility activates the selected running process directly;
-            // opening its bundle would also send an unwanted reopen event.
-            let activation = AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            if activation == .success {
+            let activatedWindow = WindowCatalog.activateWindow(choice.window)
+            if activatedWindow {
                 let clock = ContinuousClock()
                 let deadline = clock.now.advanced(by: .seconds(1))
                 while !app.isActive, !app.isTerminated, clock.now < deadline {
@@ -121,8 +202,8 @@ final class MultiWindowLayoutService {
                 }
             }
             #if DEBUG
-            if activation != .success || !app.isActive {
-                Self.diagnostics.warning("Layout activation pid=\(choice.window.processID) ax=\(activation.rawValue) active=\(app.isActive)")
+            if !activatedWindow || !app.isActive {
+                Self.diagnostics.warning("Layout activation pid=\(choice.window.processID) selectedWindow=\(activatedWindow) active=\(app.isActive)")
             }
             #endif
         }
@@ -149,6 +230,7 @@ final class MultiWindowLayoutService {
 
     /// Preflight the entire batch before the first write; revalidate topology and identity for each subsequent write.
     func apply(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay], restoring: Bool = false) async -> LayoutBatchResult {
+        verificationTask?.cancel()
         guard !requests.isEmpty else { return LayoutBatchResult(outcomes: [], originals: []) }
         let initialStatus: LayoutWindowOutcome.Status?
         if LayoutDisplay.current() != topology { initialStatus = .displayChanged }

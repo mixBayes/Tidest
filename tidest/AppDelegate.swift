@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             try await pinnedWindows.saveCombination(snapshot, preview: preview)
         }
+        controller.onApplyLayout = { [weak self] snapshot in
+            await self?.pinnedWindows.refreshCombinationPreviews(matching: snapshot)
+        }
         return controller
     }()
     private let settings = AppSettings.shared

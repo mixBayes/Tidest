@@ -49,6 +49,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     let templates: LayoutTemplateStore
     let settings: AppSettings
     var onSaveCombination: ((LayoutCombinationSnapshot, Bool) async throws -> Void)?
+    var onApplyLayout: ((LayoutCombinationSnapshot) async -> Void)?
 
     private let service = MultiWindowLayoutService()
     private let statistics: UsageStatisticsStore
@@ -549,6 +550,12 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                 statistics.record()
             }
             for landing in landings { await landing.value }
+            if !Task.isCancelled, !displayInvalidated, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
+                await onApplyLayout?(LayoutCombinationSnapshot(root: draft.root,
+                    windows: Dictionary(uniqueKeysWithValues: placements.map { ($0.regionID, $0.choice.window) }),
+                    display: target))
+            }
+            if !previewMode { service.verifyAfterCompletion(result.outcomes, topology: expectedTopology) }
         }
     }
 

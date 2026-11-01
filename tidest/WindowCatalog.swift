@@ -210,18 +210,49 @@ final class WindowCatalog {
     }
 
     static func activateWindow(_ window: WindowItem) -> Bool {
-        guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: window.processID), !app.isTerminated else { return false }
+        guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: window.processID), !app.isTerminated,
+              window.applicationBundleIdentifier.map({ $0 == app.bundleIdentifier }) ?? true else { return false }
         AXUIElementSetMessagingTimeout(window.element, 1)
+        guard AXAccess.value(window.element, kAXRoleAttribute) as? String == kAXWindowRole,
+              window.captureID.map({ AXAccess.windowID(window.element) == $0 }) ?? true else { return false }
         if AXAccess.value(window.element, kAXMinimizedAttribute) as? Bool == true {
             guard AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success else { return false }
         }
+        // Select the concrete window before activating its app. Otherwise the
+        // app can bring its previously focused window forward as well.
+        guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
         var settable = DarwinBoolean(false)
         if AXUIElementIsAttributeSettable(window.element, kAXMainAttribute as CFString, &settable) == .success, settable.boolValue {
             _ = AXUIElementSetAttributeValue(window.element, kAXMainAttribute as CFString, kCFBooleanTrue)
         }
-        guard app.activate() else { return false }
+        let application = AXUIElementCreateApplication(window.processID)
+        AXUIElementSetMessagingTimeout(application, 0.15)
+        if AXUIElementIsAttributeSettable(application, kAXFocusedWindowAttribute as CFString, &settable) == .success, settable.boolValue {
+            _ = AXUIElementSetAttributeValue(application, kAXFocusedWindowAttribute as CFString, window.element)
+        }
+        // Empty options bring only the main/key window forward. Never use
+        // AXFrontmost or activateAllWindows for a selected-window operation.
+        guard app.activate(options: []) else { return false }
         guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
         return true
+    }
+
+    static func focusedWindow(in application: NSRunningApplication) -> WindowItem? {
+        guard AXIsProcessTrusted(), !application.isTerminated else { return nil }
+        let app = AXUIElementCreateApplication(application.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let value = AXAccess.value(app, kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let element = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        guard AXAccess.value(element, kAXRoleAttribute) as? String == kAXWindowRole,
+              let frame = AXAccess.frame(element) else { return nil }
+        return WindowItem(element: element, processID: application.processIdentifier,
+            applicationName: application.localizedName ?? "", icon: application.icon,
+            title: AXAccess.value(element, kAXTitleAttribute) as? String ?? "", frame: frame,
+            minimized: AXAccess.value(element, kAXMinimizedAttribute) as? Bool ?? false,
+            captureID: AXAccess.windowID(element), stackOrder: 0,
+            applicationBundleIdentifier: application.bundleIdentifier)
     }
 
     nonisolated static func captureCandidates() -> [CaptureWindow] {

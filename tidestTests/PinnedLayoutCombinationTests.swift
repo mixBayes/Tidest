@@ -4,6 +4,95 @@ import XCTest
 
 @MainActor
 final class PinnedLayoutCombinationTests: XCTestCase {
+    func testRenamingPersistsWithoutChangingTheSavedWindowsOrLayout() throws {
+        let suite = "com.mixbayes.tidest.tests.combinations.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let original = makeCombination()
+        try settings.savePinnedWindows([PinnedWindowEntry(combination: original)])
+        let dock = PinnedWindowsController(settings: settings)
+        XCTAssertFalse(dock.renameCombination(original.id, to: " \n "))
+        XCTAssertEqual(try settings.loadSavedPinnedItems(), [.combination(original)])
+        XCTAssertTrue(dock.renameCombination(original.id, to: "  工作窗口 \n"))
+        var renamed = original
+        renamed.name = "工作窗口"
+        XCTAssertEqual(try AppSettings(defaults: defaults).loadSavedPinnedItems(), [.combination(renamed)])
+    }
+
+    func testRenameButtonAppearsAfterTheNameAndReceivesItsOwnClick() throws {
+        let entry = PinnedWindowEntry(combination: makeCombination())
+        let card = PinnedWindowCardView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        let container = NSView(frame: card.frame)
+        container.addSubview(card)
+        card.update(window: entry, thumbnail: NSImage(size: CGSize(width: 1200, height: 800)),
+            settings: AppSettings(persistChanges: false), highlighted: false, dragging: false)
+        card.layoutSubtreeIfNeeded()
+        let edit = try XCTUnwrap(card.subviews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "pinnedRename-\(entry.id.uuidString)"
+        })
+        XCTAssertTrue(edit.isHidden)
+        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+            trackingNumber: 0, userData: nil))
+        card.mouseEntered(with: event)
+        card.layoutSubtreeIfNeeded()
+        XCTAssertFalse(edit.isHidden)
+        let title = try XCTUnwrap(card.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == entry.title })
+        XCTAssertEqual(edit.frame.minX, title.frame.maxX + 2, accuracy: 0.01)
+        XCTAssertTrue(card.hitTest(edit.convert(CGPoint(x: edit.bounds.midX, y: edit.bounds.midY), to: container)) === edit)
+        var renamed = false
+        var opened = false
+        card.onRename = { renamed = true }
+        card.onActivate = { opened = true }
+        edit.performClick(nil)
+        XCTAssertTrue(renamed)
+        XCTAssertFalse(opened)
+        card.mouseExited(with: event)
+        card.layoutSubtreeIfNeeded()
+        XCTAssertTrue(edit.isHidden)
+    }
+
+    func testCombinationPreviewKeepsScreenshotsInTheirSavedCells() throws {
+        let combination = makeCombination()
+        let leaves = combination.root.leafIDs
+        func image(_ color: NSColor, size: CGSize) -> NSImage {
+            NSImage(size: size, flipped: false) { rect in color.setFill(); rect.fill(); return true }
+        }
+        let result = try XCTUnwrap(LayoutSavePreview.image(root: combination.root,
+            thumbnails: [leaves[0]: image(.red, size: CGSize(width: 120, height: 100)),
+                         leaves[1]: image(.blue, size: CGSize(width: 80, height: 100))],
+            size: CGSize(width: 200, height: 100)))
+        let cgImage = try XCTUnwrap(result.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        let left = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 4, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        let right = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 4 / 5, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(left.redComponent, 0.9)
+        XCTAssertLessThan(left.blueComponent, 0.1)
+        XCTAssertGreaterThan(right.blueComponent, 0.9)
+        XCTAssertLessThan(right.redComponent, 0.1)
+    }
+
+    func testApplyingTheDraftNotifiesTheSavedCombinationAfterPlacement() async throws {
+        let layout = MultiWindowLayoutController(settings: AppSettings(persistChanges: false))
+        defer { layout.dismiss() }
+        layout.present(preview: true)
+        let root = try XCTUnwrap(layout.draft?.root)
+        for (leaf, choice) in zip(root.leafIDs, layout.windows) {
+            layout.selectRegion(leaf)
+            layout.chooseWindow(choice.id)
+        }
+        let expected = try XCTUnwrap(layout.draft?.assignments)
+        var applied: LayoutCombinationSnapshot?
+        layout.onApplyLayout = { applied = $0 }
+        layout.apply()
+        for _ in 0..<200 where layout.isApplying { try await Task.sleep(for: .milliseconds(20)) }
+        let snapshot = try XCTUnwrap(applied)
+        XCTAssertEqual(snapshot.root, root)
+        XCTAssertEqual(snapshot.windows.mapValues(\.id), expected)
+        XCTAssertFalse(layout.isApplying)
+    }
+
     func testLegacyWindowsMigrateAndMixedShelfOrderSurvivesRestart() throws {
         let suite = "com.mixbayes.tidest.tests.combinations.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -98,6 +187,21 @@ final class PinnedLayoutCombinationTests: XCTestCase {
         let pin = try XCTUnwrap(controls.first { $0.accessibilityIdentifier().hasPrefix("pinnedRetain-") } as? NSButton)
         XCTAssertEqual(pin.state, .on)
         let open = try XCTUnwrap(controls.first { $0.accessibilityIdentifier().hasPrefix("pinnedOpen-") } as? NSButton)
+        let edit = try XCTUnwrap(controls.first { $0.accessibilityIdentifier().hasPrefix("pinnedRename-") } as? NSButton)
+        edit.performClick(nil)
+        let sheet = try XCTUnwrap(shelf.window?.attachedSheet)
+        let sheetContent = try XCTUnwrap(sheet.contentView)
+        let name = try XCTUnwrap(allSubviews(of: sheetContent).first {
+            $0.accessibilityIdentifier() == "pinnedCombinationName"
+        } as? NSTextField)
+        XCTAssertEqual(name.stringValue, settings.text("组合 %@", "1"))
+        name.stringValue = "My windows"
+        let save = try XCTUnwrap(allSubviews(of: sheetContent).compactMap { $0 as? NSButton }
+            .first { $0.title == settings.text("保存") })
+        save.performClick(nil)
+        for _ in 0..<60 where shelf.window?.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(shelf.window?.attachedSheet)
+        XCTAssertTrue(allSubviews(of: shelf).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "My windows" })
         dock.onActivateCombination = { layout.dismiss() }
         open.performClick(nil)
         XCTAssertFalse(layout.isPresented, "Restoring a group must reveal its windows instead of leaving the editor over them")

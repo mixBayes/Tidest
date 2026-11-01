@@ -40,6 +40,7 @@ final class PinnedWindowsController {
     private let combinationLayoutService = MultiWindowLayoutService()
     private var combinationWindows: [UUID: [UUID: WindowItem]] = [:]
     private var placingCombinationID: UUID?
+    private var renameAlert: NSAlert?
     private let windowHighlight = PinnedWindowHighlight()
     private let captureTip = PinnedCaptureTip()
     private var windows: [PinnedWindowEntry] = []
@@ -60,7 +61,7 @@ final class PinnedWindowsController {
     private var lookupToken = UUID()
     private var selectionCaptureToken = UUID()
     private var pickedWindow: PickedWindow?
-    private var previousCaptureApplication: NSRunningApplication?
+    private var previousCaptureWindow: WindowItem?
     private var previousCaptureCursor: NSCursor?
     private var previewAnimationID = UUID()
     private var isPreviewAnimating = false
@@ -173,6 +174,9 @@ final class PinnedWindowsController {
     }
 
     func stop() {
+        if let renameAlert, let panel {
+            panel.endSheet(renameAlert.window, returnCode: .alertSecondButtonReturn)
+        }
         logDiagnostic("stop requested")
         persistWindows()
         for entry in windows { savePreview(for: entry.id) }
@@ -212,6 +216,7 @@ final class PinnedWindowsController {
         restorationTask = nil
         restoringIDs.removeAll()
         for id in Array(entryTasks.keys) { cancelEntryTask(id) }
+        combinationLayoutService.stop()
         captureEpoch = UUID()
         panel?.orderOut(nil)
         dragPanel?.orderOut(nil)
@@ -236,7 +241,7 @@ final class PinnedWindowsController {
         guard isEnabled else { return }
         if isCaptureModeActive { cancelInteraction(); return }
         guard itemDrag == nil, shelfDrag == nil else { return }
-        previousCaptureApplication = NSWorkspace.shared.frontmostApplication
+        previousCaptureWindow = NSWorkspace.shared.frontmostApplication.flatMap(WindowCatalog.focusedWindow)
         previousCaptureCursor = NSCursor.current
         isCaptureModeActive = true
         if !previewMode { DailyActivityReporter.shared.recordActivity() }
@@ -1104,6 +1109,14 @@ final class PinnedWindowsController {
                 persistWindows()
             }
             let requests = combination.requests(using: choices, on: target)
+            if !previewMode {
+                for placement in combination.root.placements(in: target.layoutArea, scale: target.scale)
+                    where choices[placement.region.id] == nil {
+                    if let saved = combination.windows[placement.region.id] {
+                        combinationLayoutService.logUnresolvedWindow(saved, requested: placement.frame)
+                    }
+                }
+            }
             guard !requests.isEmpty else {
                 showMessage(firstError ?? "部分窗口未能恢复，请再试一次。")
                 return
@@ -1117,9 +1130,92 @@ final class PinnedWindowsController {
             guard isCurrentEntryTask(id, token: token) else { return }
             if !previewMode { await combinationLayoutService.reveal(result.outcomes, topology: topology) }
             if !previewMode, result.outcomes.contains(where: { $0.status.isSuccess }) { statistics.record() }
+            if choices.count == combination.windows.count, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
+                await refreshCombinationPreview(updated, members: choices.mapValues(\.window))
+                guard isCurrentEntryTask(id, token: token) else { return }
+            }
             collapse(animated: true)
+            if !previewMode { combinationLayoutService.verifyAfterCompletion(result.outcomes, topology: topology) }
         }
         render()
+    }
+
+    func refreshCombinationPreviews(matching snapshot: LayoutCombinationSnapshot) async {
+        let combinations = windows.compactMap(\.combination).filter { combination in
+            combination.root == snapshot.root && combination.displayID == snapshot.display.id &&
+                combination.windows.allSatisfy { leaf, saved in
+                    guard let window = snapshot.windows[leaf] else { return false }
+                    return saved.processID == window.processID && saved.captureID == window.captureID
+                }
+        }
+        for combination in combinations {
+            await refreshCombinationPreview(combination, members: snapshot.windows)
+        }
+    }
+
+    private func refreshCombinationPreview(_ combination: SavedPinnedCombination,
+                                           members: [UUID: WindowItem]) async {
+        guard isEnabled, captureEnabled, !previewMode else { return }
+        let epoch = captureEpoch
+        let targets = members.values.filter(\.allowsThumbnail)
+        guard !targets.isEmpty else { return }
+        let images = await WindowThumbnailCapture.capture(for: Array(targets))
+        guard !Task.isCancelled, isEnabled, captureEnabled, captureEpoch == epoch,
+              targets.allSatisfy({ images[$0.id] != nil }),
+              let current = windows.first(where: { $0.id == combination.id })?.combination,
+              current.root == combination.root, current.windows == combination.windows else { return }
+        let leafImages = members.compactMapValues { images[$0.id] }
+        guard let image = LayoutSavePreview.image(root: combination.root, windows: members,
+            thumbnails: leafImages,
+            size: CGSize(width: 800, height: 800 * combination.height / combination.width)) else { return }
+        thumbnails[combination.id] = image
+        savePreview(for: combination.id)
+        render()
+    }
+
+    @discardableResult
+    func renameCombination(_ id: UUID, to name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !busyIDs.contains(id),
+              let index = windows.firstIndex(where: { $0.id == id && $0.combination != nil }) else { return false }
+        var entries = windows
+        entries[index].combination?.name = trimmed
+        guard replaceEntries(entries) else { return false }
+        render()
+        return true
+    }
+
+    private func presentCombinationNameEditor(_ id: UUID) {
+        guard renameAlert == nil, !busyIDs.contains(id), let panel,
+              let combination = windows.first(where: { $0.id == id })?.combination else { return }
+        cancelScheduledCollapse()
+        let alert = NSAlert()
+        alert.messageText = settings.text("重命名")
+        alert.informativeText = settings.text("组合名称")
+        let save = alert.addButton(withTitle: settings.text("保存"))
+        alert.addButton(withTitle: settings.text("取消"))
+        let field = NSTextField(string: combination.name)
+        field.frame = CGRect(x: 0, y: 0, width: 280, height: 24)
+        field.setAccessibilityIdentifier("pinnedCombinationName")
+        field.setAccessibilityLabel(settings.text("组合名称"))
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        let observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification,
+            object: field, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    save.isEnabled = !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            }
+        renameAlert = alert
+        NSApp.activate()
+        alert.beginSheetModal(for: panel) { [weak self] response in
+            NotificationCenter.default.removeObserver(observer)
+            guard let self else { return }
+            renameAlert = nil
+            if response == .alertFirstButtonReturn { renameCombination(id, to: field.stringValue) }
+            scheduleCollapseAfterPointerLeaves(at: NSEvent.mouseLocation)
+        }
+        field.selectText(nil)
     }
 
     private func bindWindow(_ window: WindowItem, to id: UUID) {
@@ -1386,12 +1482,12 @@ final class PinnedWindowsController {
         guard let cursor = previousCaptureCursor else { return }
         previousCaptureCursor = nil
         cursor.set()
-        let application = previousCaptureApplication
-        previousCaptureApplication = nil
+        let window = previousCaptureWindow
+        previousCaptureWindow = nil
         // A deliberate switch to another app during capture takes precedence.
-        if NSApp.isActive, let application,
-           application.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            application.activate()
+        if NSApp.isActive, let window,
+           window.processID != ProcessInfo.processInfo.processIdentifier {
+            _ = WindowCatalog.activateWindow(window)
         }
     }
 
@@ -1485,7 +1581,7 @@ final class PinnedWindowsController {
     }
 
     private func scheduleCollapseAfterPointerLeaves(at point: CGPoint) {
-        guard isExpanded, !hasActiveShelfDrag, panel?.isKeyWindow != true else { cancelScheduledCollapse(); return }
+        guard isExpanded, !hasActiveShelfDrag, renameAlert == nil, panel?.isKeyWindow != true else { cancelScheduledCollapse(); return }
         if panel?.frame.contains(point) == true || isAtDockEdge(point) {
             cancelScheduledCollapse()
             return
@@ -1495,7 +1591,7 @@ final class PinnedWindowsController {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             collapseTask = nil
-            guard isEnabled, isExpanded, !hasActiveShelfDrag, panel?.isKeyWindow != true else { return }
+            guard isEnabled, isExpanded, !hasActiveShelfDrag, renameAlert == nil, panel?.isKeyWindow != true else { return }
             let point = NSEvent.mouseLocation
             guard panel?.frame.contains(point) != true, !isAtDockEdge(point) else { return }
             collapse(animated: true)
@@ -1573,6 +1669,7 @@ final class PinnedWindowsController {
             view.onToggleRetention = { [weak self] id in self?.toggleRetention(id) }
             view.onActivate = { [weak self] id in self?.activateEntry(id) }
             view.onRemove = { [weak self] id in self?.removeEntryFromShelf(id) }
+            view.onRename = { [weak self] id in self?.presentCombinationNameEditor(id) }
             view.onMoveToOtherSide = { [weak self] in self?.moveShelfToOtherSide() }
             view.onDisplayModeChange = { [weak self] mode in self?.setDisplayMode(mode) }
             panel.onResignKey = { [weak self] in
@@ -1845,11 +1942,13 @@ final class PinnedWindowsController {
         let ids = Set(windows.filter(\.allowsThumbnail).map(\.id))
         guard !ids.isEmpty else { return }
         let epoch = captureEpoch
+        let previousImages = thumbnails
         previewRestoreTask = Task { [weak self] in
             let images = await previewStore.load(for: ids)
             guard let self, !Task.isCancelled, isEnabled, captureEnabled, captureEpoch == epoch else { return }
             for (id, image) in images {
-                guard thumbnails[id] == nil, windows.contains(where: { $0.id == id && $0.allowsThumbnail }) else { continue }
+                guard let entry = windows.first(where: { $0.id == id && $0.allowsThumbnail }),
+                      thumbnails[id] == nil || (entry.combination != nil && thumbnails[id] === previousImages[id]) else { continue }
                 thumbnails[id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             }
             render()

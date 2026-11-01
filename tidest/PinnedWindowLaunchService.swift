@@ -143,7 +143,6 @@ final class PinnedWindowLaunchService {
         if let opened = openedWindows[saved.id],
            let app = NSRunningApplication(processIdentifier: opened.processID), !app.isTerminated,
            WindowCatalog.processLaunchDate(app) == opened.launchDate, app.bundleIdentifier == saved.applicationBundleIdentifier {
-            app.activate()
             let state = await Task.detached(priority: .userInitiated) {
                 let events = PinnedAppleEvents(processID: opened.processID)
                 let outcome = events.retryCreated(opened.outcome, target: saved.target, bundleID: saved.applicationBundleIdentifier)
@@ -165,12 +164,12 @@ final class PinnedWindowLaunchService {
         try await Task.detached(priority: .userInitiated) { try PinnedAppleEvents.validate(saved.target) }.value
         let previous = await accessibilityWindows(for: saved.applicationBundleIdentifier)
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
         switch saved.target {
         case .finder, .terminal:
             // A normal open/reopen event can create a default window before
             // the saved folder or directory is opened in its own window.
             // Only launch here; create below opens the exact saved target.
-            configuration.activates = false
             configuration.appleEvent = NSAppleEventDescriptor(
                 eventClass: PinnedAppleEvents.fourCC("ascr"), eventID: PinnedAppleEvents.fourCC("noop"),
                 targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: saved.applicationBundleIdentifier),
@@ -179,8 +178,16 @@ final class PinnedWindowLaunchService {
         }
         let app: NSRunningApplication
         do {
-            app = try await NSWorkspace.shared.openApplication(at: applicationURL,
-                                                               configuration: configuration)
+            if saved.target != .application,
+               let running = NSRunningApplication.runningApplications(withBundleIdentifier: saved.applicationBundleIdentifier)
+                .first(where: { !$0.isTerminated && $0.bundleURL == applicationURL }) {
+                // A supported target creates its own exact window below. An
+                // app reopen event can also bring unrelated existing windows forward.
+                app = running
+            } else {
+                app = try await NSWorkspace.shared.openApplication(at: applicationURL,
+                                                                   configuration: configuration)
+            }
         } catch {
             throw PinnedWindowLaunchError.openFailed
         }
@@ -195,6 +202,7 @@ final class PinnedWindowLaunchService {
                 if new.count == 1 {
                     var window = new[0]
                     window.id = saved.id
+                    _ = WindowCatalog.activateWindow(window)
                     return window
                 }
                 try? await Task.sleep(for: .milliseconds(150))
@@ -209,7 +217,6 @@ final class PinnedWindowLaunchService {
                                                  outcome: outcome)
         }
         if let error = outcome.error { throw error }
-        app.activate()
         guard let identifier = outcome.identifier else { return nil }
         if app.bundleIdentifier == "com.google.Chrome" {
             return try await resolveChromeWindow(identifier, app: app, id: saved.id)
@@ -248,7 +255,9 @@ final class PinnedWindowLaunchService {
         try await Task.detached(priority: .userInitiated) {
             try PinnedAppleEvents(processID: app.processIdentifier).bringForward(identifier)
         }.value
-        app.activate()
+        // The script has selected this exact browser window before activation.
+        // AX cannot identify Chrome's scripting ID until the window is focused.
+        app.activate(options: [])
         for attempt in 0..<12 {
             let pair = try await Task.detached(priority: .userInitiated) {
                 try PinnedAppleEvents(processID: info.processID)
@@ -257,6 +266,7 @@ final class PinnedWindowLaunchService {
             if let pair, let captureID = pair.window.captureID, let launchDate = WindowCatalog.processLaunchDate(app) {
                 var window = pair.window
                 window.id = id
+                _ = WindowCatalog.activateWindow(window)
                 chromeWindows[id] = PinnedChromeWindowIdentity(processID: info.processID,
                     processLaunchDate: launchDate, captureID: captureID, windowID: identifier)
                 return window
@@ -288,6 +298,7 @@ final class PinnedWindowLaunchService {
         guard matches.count == 1 else { return nil }
         var window = matches[0]
         window.id = id
+        _ = WindowCatalog.activateWindow(window)
         return window
     }
 }

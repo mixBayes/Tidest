@@ -12,6 +12,7 @@ final class PinnedWindowsView: NSView {
     var onToggleRetention: ((UUID) -> Void)?
     var onActivate: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
+    var onRename: ((UUID) -> Void)?
     var onMoveToOtherSide: (() -> Void)?
     var onDisplayModeChange: ((PinnedDisplayMode) -> Void)?
     var onHeaderMouseDown: ((CGPoint) -> Void)?
@@ -263,6 +264,7 @@ final class PinnedWindowsView: NSView {
                 card.onToggleRetention = { [weak self] in self?.onToggleRetention?(window.id) }
                 card.onActivate = { [weak self] in self?.onActivate?(window.id) }
                 card.onRemove = { [weak self] in self?.onRemove?(window.id) }
+                card.onRename = { [weak self] in self?.onRename?(window.id) }
                 return card
             }
             reusableRows.values.forEach { $0.removeFromSuperview() }
@@ -976,6 +978,7 @@ final class PinnedWindowCardView: NSView {
     var onToggleRetention: (() -> Void)?
     var onActivate: (() -> Void)?
     var onRemove: (() -> Void)?
+    var onRename: (() -> Void)?
     var openingButton: NSButton { openButton }
     var showsCaption = true {
         didSet {
@@ -994,6 +997,8 @@ final class PinnedWindowCardView: NSView {
     private let closedLabel = NSTextField(labelWithString: "")
     private let openButton = PinnedOpenButton()
     private let retainButton = PinnedRetainButton()
+    private let renameButton = PinnedRetainButton()
+    private var showsRename = false
     private var ratio: CGFloat = 16 / 10
     private var hasThumbnail = false
     private var highlighted = false
@@ -1014,7 +1019,7 @@ final class PinnedWindowCardView: NSView {
     private var modeSource: DisplayModeContent?
     private var modeProgress: CGFloat = 1
     private var modeReducesMotion = false
-    private var movingContents: [NSView] { [icon, titleLabel, closedIndicator, closedLabel, retainButton] }
+    private var movingContents: [NSView] { [icon, titleLabel, closedIndicator, closedLabel, retainButton, renameButton] }
     private var captionHeight: CGFloat {
         showsCaption ? (closedStatus.isEmpty ? 24 : 40) : 0
     }
@@ -1070,9 +1075,18 @@ final class PinnedWindowCardView: NSView {
         }
         addSubview(openButton)
         addSubview(retainButton)
+        renameButton.isBordered = false
+        renameButton.imagePosition = .imageOnly
+        renameButton.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        renameButton.contentTintColor = PinnedSidebarColors.muted
+        renameButton.target = self
+        renameButton.action = #selector(renameCombination)
+        renameButton.isHidden = true
+        addSubview(renameButton)
         setAccessibilityRole(.group)
         setAccessibilityElement(true)
-        setAccessibilityChildren([openButton, retainButton])
+        setAccessibilityChildren([openButton, retainButton, renameButton])
         updateAppearance()
     }
 
@@ -1083,6 +1097,11 @@ final class PinnedWindowCardView: NSView {
         showsRetention = true
         retained = window.isRetained
         self.busy = busy
+        showsRename = window.combination != nil
+        renameButton.isEnabled = !busy
+        renameButton.toolTip = settings.text("重命名")
+        renameButton.setAccessibilityLabel(settings.text("重命名"))
+        renameButton.setAccessibilityIdentifier("pinnedRename-\(window.id.uuidString)")
         retainButton.state = retained ? .on : .off
         retainButton.isEnabled = !busy
         retainButton.toolTip = settings.text(retained
@@ -1099,6 +1118,12 @@ final class PinnedWindowCardView: NSView {
         openButton.setAccessibilityHelp(openHelp)
         openButton.setAccessibilityIdentifier("pinnedOpen-\(window.id.uuidString)")
         let contextMenu = NSMenu()
+        if showsRename {
+            let rename = NSMenuItem(title: settings.text("重命名"), action: #selector(renameCombination), keyEquivalent: "")
+            rename.target = self
+            rename.isEnabled = !busy
+            contextMenu.addItem(rename)
+        }
         let remove = NSMenuItem(title: settings.text("从停靠栏移除"), action: #selector(removeFromShelf), keyEquivalent: "")
         remove.target = self
         remove.isEnabled = !busy
@@ -1115,6 +1140,7 @@ final class PinnedWindowCardView: NSView {
     // Drag previews use the running window directly and have no controls.
     func update(window: WindowItem, thumbnail: NSImage?, highlighted: Bool, dragging: Bool) {
         showsRetention = false
+        showsRename = false
         retained = false
         busy = false
         closedStatus = ""
@@ -1241,6 +1267,13 @@ final class PinnedWindowCardView: NSView {
                                         width: 24, height: 24)
         }
         let diameter = Self.closedIndicatorDiameter
+        if showsRename {
+            titleLabel.frame.size.width = min(titleLabel.fittingSize.width,
+                max(0, titleLabel.frame.width - 24))
+            renameButton.frame = CGRect(x: titleLabel.frame.maxX + 2, y: titleLabel.frame.midY - 12,
+                                        width: 22, height: 24)
+        }
+        renameButton.isHidden = !showsCaption || !showsRename || !hovered || dragging
         // Align the two text lines. Keep the dot after the status so it never
         // intrudes into the app icon's column in the compact list.
         let statusWidth = min(closedLabel.fittingSize.width,
@@ -1318,6 +1351,7 @@ final class PinnedWindowCardView: NSView {
     }
 
     private func updateBackground() {
+        needsLayout = true
         let dark = PinnedSidebarColors.isDark(effectiveAppearance)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let background: NSColor
@@ -1365,6 +1399,11 @@ final class PinnedWindowCardView: NSView {
         onRemove?()
     }
 
+    @objc private func renameCombination() {
+        guard showsRename, !busy else { return }
+        onRename?()
+    }
+
     @objc private func toggleRetention() {
         // The controller confirms the saved state after reading the app and
         // writing it to disk; the toggle must wait for that result.
@@ -1383,6 +1422,7 @@ final class PinnedWindowCardView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         if hit === retainButton || hit.isDescendant(of: retainButton) { return retainButton }
+        if hit === renameButton || hit.isDescendant(of: renameButton) { return renameButton }
         return openButton.isHidden ? self : openButton
     }
 }

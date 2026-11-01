@@ -354,3 +354,5 @@
 "组合 %@" = "Group %@";
 "恢复这组窗口" = "Restore this group of windows";
 "部分窗口未能恢复，请再试一次。" = "Some windows could not be restored. Please try again.";
+
+"组合名称" = "Group name";
