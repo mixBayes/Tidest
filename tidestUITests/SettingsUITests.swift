@@ -40,9 +40,9 @@ final class SettingsUITests: XCTestCase {
         assertPermissionStatus(app, identifier: "accessibilityPermissionStatus", isGranted: false)
         assertPermissionStatus(app, identifier: "screenCapturePermissionStatus", isGranted: false)
         XCTAssertTrue(app.staticTexts["辅助功能 · 必需"].exists)
-        XCTAssertTrue(app.staticTexts["屏幕录制 · 可选"].exists)
+        XCTAssertTrue(app.staticTexts["屏幕录制"].exists)
         XCTAssertTrue(app.staticTexts["用于切换、布局和停靠窗口"].exists)
-        XCTAssertTrue(app.staticTexts["用于显示窗口预览"].exists)
+        XCTAssertTrue(app.staticTexts["用于截图和显示窗口预览"].exists)
         XCTAssertFalse(app.switches["accessibilityPermissionSwitch"].exists)
         XCTAssertFalse(app.checkBoxes["accessibilityPermissionSwitch"].exists)
         XCTAssertFalse(app.switches["screenCapturePermissionSwitch"].exists)
@@ -61,6 +61,31 @@ final class SettingsUITests: XCTestCase {
         selectSettingsTab("窗口", in: app)
         XCTAssertTrue(carousel.exists)
         assertWindowSize(app, title: "设置", matches: initialWindowSize)
+    }
+
+    @MainActor
+    func testScreenshotShortcutCanBeConfiguredWithoutAccessibilityAndRejectsWindowConflict() {
+        let app = launchSettings(language: "zh-Hans")
+        defer { app.terminate() }
+        // The installed Tidest may own Option+Tab/Option+Q while the preview
+        // runs. Use a spare function key for the conflict without changing it.
+        app.buttons["shortcutRecorder"].click()
+        app.typeKey(.F19, modifierFlags: [.control, .option])
+        app.buttons["screenshotSettingsTab"].click()
+        let recorder = app.buttons["screenshotShortcutRecorder"]
+        XCTAssertTrue(recorder.waitForExistence(timeout: 2))
+        XCTAssertTrue(recorder.label.contains("Option + A"))
+        XCTAssertTrue(app.buttons["screenshotPermissionSettings"].exists)
+        recorder.click()
+        app.typeKey(.F19, modifierFlags: [.control, .option])
+        XCTAssertTrue(app.staticTexts["这个快捷键用于切换窗口，请选择其他快捷键。"].exists)
+        XCTAssertTrue(recorder.label.contains("Option + A"))
+        recorder.click()
+        app.typeKey(.F18, modifierFlags: [.control, .option])
+        XCTAssertTrue(recorder.label.contains("Control + Option + F18"))
+        app.buttons["resetScreenshotShortcut"].click()
+        XCTAssertTrue(recorder.label.contains("Option + A"))
+        XCTAssertFalse(app.buttons["resetScreenshotShortcut"].isEnabled)
     }
 
     @MainActor

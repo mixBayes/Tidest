@@ -1,1 +1,1 @@
-"NSScreenCaptureUsageDescription" = "Tidest는 창을 전환할 때 미리보기를 표시하기 위해 창 이미지를 가져옵니다.";
+"NSScreenCaptureUsageDescription" = "Tidest는 스크린샷을 찍고 창 미리보기를 표시하기 위해 화면 기록 권한을 사용합니다.";

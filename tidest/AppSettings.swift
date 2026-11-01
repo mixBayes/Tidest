@@ -93,6 +93,13 @@ final class AppSettings: ObservableObject {
             }
         }
     }
+    @Published var screenshotShortcut: WindowShortcut {
+        didSet {
+            if persistChanges, let data = try? JSONEncoder().encode(screenshotShortcut) {
+                defaults.set(data, forKey: "screenshotShortcut")
+            }
+        }
+    }
     @Published var pinningEnabled: Bool {
         didSet { if persistChanges { defaults.set(pinningEnabled, forKey: "pinnedToolbarEnabled") } }
     }
@@ -130,6 +137,8 @@ final class AppSettings: ObservableObject {
                 .flatMap { try? JSONDecoder().decode(WindowShortcut.self, from: $0) }
                 .flatMap { $0.isValid ? $0 : nil }
         }
+        let savedScreenshotShortcut = defaults.data(forKey: "screenshotShortcut").flatMap { try? JSONDecoder().decode(WindowShortcut.self, from: $0) }
+        screenshotShortcut = savedScreenshotShortcut.flatMap { $0.isValid ? $0 : nil } ?? .screenshot
         pinningEnabled = defaults.object(forKey: "pinnedToolbarEnabled") as? Bool ?? true
         pinnedDockSide = defaults.string(forKey: "pinnedDockSide").flatMap(PinnedDockSide.init(rawValue:)) ?? .right
         pinnedDisplayMode = defaults.string(forKey: "pinnedDisplayMode").flatMap(PinnedDisplayMode.init(rawValue:)) ?? .thumbnails

@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let layoutShortcut = GlobalShortcut()
     private let multiLayoutShortcut = GlobalShortcut()
     private let pinShortcut = GlobalShortcut()
+    private let screenshotShortcut = GlobalShortcut()
+    private lazy var screenshot = ScreenshotController(settings: settings)
     private let switcher = SwitcherController()
     private let quickLayout = QuickLayoutController()
     private lazy var multiLayout: MultiWindowLayoutController = {
@@ -52,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var currentGuide: PermissionGuide?
     private var guideOpenedManually = false
     private var isRecordingShortcut = false
+    private var isShowingScreenshotPermission = false
     private var permissionTimer: Timer?
     private var languageObservation: AnyCancellable?
     private var activityEventMonitor: Any?
@@ -113,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             showSettings()
             return
         }
+        if arguments.contains("--ui-preview-screenshot") {
+            screenshot.showPreview()
+            return
+        }
         if arguments.contains("--ui-preview-switcher") {
             let count = arguments.first { $0.hasPrefix("--ui-preview-count=") }
                 .flatMap { Int($0.dropFirst("--ui-preview-count=".count)) } ?? 5
@@ -156,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shortcut.onPress = { [weak self] direction in
             guard let self else { return }
             refreshPermissions()
-            guard permissions.accessibilityGranted, !multiLayout.isBusy else { return }
+            guard permissions.accessibilityGranted, !isRecordingShortcut, !screenshot.isPresented, !multiLayout.isBusy else { return }
             quickLayout.dismiss()
             multiLayout.dismiss()
             pinnedWindows.cancelInteraction()
@@ -166,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         layoutShortcut.onPress = { [weak self] _ in
             guard let self else { return }
             refreshPermissions()
-            guard permissions.accessibilityGranted, !isRecordingShortcut, !multiLayout.isBusy else { return }
+            guard permissions.accessibilityGranted, !isRecordingShortcut, !screenshot.isPresented, !multiLayout.isBusy else { return }
             switcher.dismiss()
             pinnedWindows.cancelInteraction()
             multiLayout.dismiss()
@@ -176,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pinShortcut.onPress = { [weak self] _ in
             guard let self else { return }
             refreshPermissions()
-            guard permissions.accessibilityGranted, settings.pinningEnabled, !isRecordingShortcut, !multiLayout.isBusy,
+            guard permissions.accessibilityGranted, settings.pinningEnabled, !isRecordingShortcut, !screenshot.isPresented, !multiLayout.isBusy,
                   !pinnedWindows.isShortcutHeld else { return }
             switcher.dismiss()
             quickLayout.dismiss()
@@ -185,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         pinShortcut.onRelease = { [weak self] in self?.pinnedWindows.releaseShortcut() }
         multiLayoutShortcut.onPress = { [weak self] _ in self?.showMultiWindowLayout() }
+        screenshotShortcut.onPress = { [weak self] _ in self?.showScreenshot() }
         startPermissionPolling()
         refreshPermissions()
         if let guide = permissions.startupGuide {
@@ -240,6 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addShortcut("组合布局", settings.multiLayoutShortcut)
         menu.items.last?.setAccessibilityIdentifier("multiWindowLayoutShortcut")
         if settings.pinningEnabled { addShortcut("停靠窗口", settings.pinShortcut) }
+        addAction(settings.text("%@ · %@", settings.text("截图"), settings.screenshotShortcut.symbolDisplayName), #selector(showScreenshot))
+        menu.items.last?.setAccessibilityIdentifier("screenshotMenuItem")
         addAction(settings.text("使用说明"), #selector(showUsageGuide))
         addAction(settings.text("操作统计"), #selector(showStatistics))
         menu.addItem(.separator())
@@ -289,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func showUsageGuide() {
+        screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
         multiLayout.dismiss()
@@ -311,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func showStatistics() {
+        screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
         multiLayout.dismiss()
@@ -393,15 +405,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func showSettings() {
+        screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
         multiLayout.dismiss()
         pinnedWindows.cancelInteraction()
         refreshPermissions()
-        guard isPreview || permissions.accessibilityGranted else {
-            bringGuideToFront()
-            return
-        }
+        guideWindow?.orderOut(nil)
         if settingsWindow == nil {
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: SettingsView.windowSize),
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
@@ -414,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 onLayoutShortcutChange: { [weak self] value in self?.changeLayoutShortcut(value) },
                 onMultiLayoutShortcutChange: { [weak self] value in self?.changeMultiLayoutShortcut(value) },
                 onPinShortcutChange: { [weak self] value in self?.changePinShortcut(value) },
+                onScreenshotShortcutChange: { [weak self] value in self?.changeScreenshotShortcut(value) },
                 onPinEnabledChange: { [weak self] enabled in self?.setPinningEnabled(enabled) }))
             window.center()
             settingsWindow = window
@@ -424,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func showAbout() {
+        screenshot.dismiss()
         updateReminder.hide()
         switcher.dismiss()
         quickLayout.dismiss()
@@ -502,7 +514,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { checker.deferUpdate() }
     }
 
+    @objc func showScreenshot() {
+        guard !isRecordingShortcut, !screenshot.isPresented, !isShowingScreenshotPermission, !multiLayout.isBusy else { return }
+        permissions.refresh()
+        guard permissions.screenCaptureGranted else {
+            isShowingScreenshotPermission = true
+            defer { isShowingScreenshotPermission = false }
+            let alert = NSAlert()
+            alert.messageText = settings.text("截图需要屏幕录制权限")
+            alert.informativeText = settings.text("请在系统设置中允许 Tidest 录制屏幕，然后重新截图。")
+            alert.addButton(withTitle: settings.text("前往设置"))
+            alert.addButton(withTitle: settings.text("取消"))
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { permissions.openScreenCaptureSettings() }
+            return
+        }
+        switcher.dismiss()
+        quickLayout.dismiss()
+        multiLayout.dismiss()
+        pinnedWindows.cancelInteraction(animated: false)
+        guideWindow?.orderOut(nil)
+        updateReminder.hide()
+        statusItem?.menu?.cancelTracking()
+        screenshot.present()
+        DailyActivityReporter.shared.recordActivity()
+    }
+
+    private func changeScreenshotShortcut(_ value: WindowShortcut) -> String? {
+        guard value.isValid else { return "请按住 Control、Option 或 Command，再按另一个键。" }
+        if value.hasSameKeys(as: settings.shortcut) { return "这个快捷键用于切换窗口，请选择其他快捷键。" }
+        if value.hasSameKeys(as: settings.layoutShortcut) { return "这个快捷键用于单窗布局，请选择其他快捷键。" }
+        if value.hasSameKeys(as: settings.pinShortcut) { return "这个快捷键用于停靠窗口，请选择其他快捷键。" }
+        if let multi = settings.multiLayoutShortcut, value.hasSameKeys(as: multi) { return "这个快捷键用于组合布局，请选择其他快捷键。" }
+        if !isPreview {
+            let status = screenshotShortcut.start(value)
+            guard status == noErr else {
+                return status == eventHotKeyExistsErr ? "这个快捷键已被占用，请换一个。" : "暂时无法启用这个快捷键，请再试一次。"
+            }
+        }
+        settings.screenshotShortcut = value
+        permissions.screenshotShortcutMessage = nil
+        return nil
+    }
+
+    private func startScreenshotShortcut() {
+        guard !isPreview, !isRecordingShortcut else { return }
+        let otherShortcuts = [settings.shortcut, settings.layoutShortcut, settings.pinShortcut] + [settings.multiLayoutShortcut].compactMap { $0 }
+        guard !otherShortcuts.contains(where: { $0.hasSameKeys(as: settings.screenshotShortcut) }) else {
+            screenshotShortcut.stop()
+            permissions.screenshotShortcutMessage = "这个快捷键已被占用，请在设置中换一个。"
+            return
+        }
+        let status = screenshotShortcut.start(settings.screenshotShortcut)
+        permissions.screenshotShortcutMessage = status == noErr ? nil :
+            (status == eventHotKeyExistsErr ? "这个快捷键已被占用，请在设置中换一个。" : "暂时无法启用快捷键，请在设置中重新选择。")
+    }
+
     private func changeShortcut(_ value: WindowShortcut) -> String? {
+        guard !value.hasSameKeys(as: settings.screenshotShortcut) else { return "这个快捷键用于截图，请选择其他快捷键。" }
         if let multi = settings.multiLayoutShortcut, value.hasSameKeys(as: multi) { return "这个快捷键用于组合布局，请选择其他快捷键。" }
         guard value.isValid else { return "请按住 Control、Option 或 Command，再按另一个键。" }
         guard !value.hasSameKeys(as: settings.layoutShortcut) else { return "这个快捷键用于单窗布局，请选择其他快捷键。" }
@@ -525,6 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func changeLayoutShortcut(_ value: WindowShortcut) -> String? {
+        guard !value.hasSameKeys(as: settings.screenshotShortcut) else { return "这个快捷键用于截图，请选择其他快捷键。" }
         if let multi = settings.multiLayoutShortcut, value.hasSameKeys(as: multi) { return "这个快捷键用于组合布局，请选择其他快捷键。" }
         guard value.isValid else { return "请按住 Control、Option 或 Command，再按另一个键。" }
         guard !value.hasSameKeys(as: settings.shortcut) else { return "这个快捷键用于切换窗口，请选择其他快捷键。" }
@@ -548,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func showMultiWindowLayout() {
         refreshPermissions()
-        guard !isRecordingShortcut, !multiLayout.isBusy else { return }
+        guard !isRecordingShortcut, !screenshot.isPresented, !multiLayout.isBusy else { return }
         guard isPreview || permissions.accessibilityGranted else { showGuide(); return }
         switcher.dismiss()
         quickLayout.stop()
@@ -558,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func changeMultiLayoutShortcut(_ value: WindowShortcut?) -> String? {
         if let value {
+            guard !value.hasSameKeys(as: settings.screenshotShortcut) else { return "这个快捷键用于截图，请选择其他快捷键。" }
             guard value.isValid else { return "请按住 Control、Option 或 Command，再按另一个键。" }
             guard !value.hasSameKeys(as: settings.shortcut) else { return "这个快捷键用于切换窗口，请选择其他快捷键。" }
             guard !value.hasSameKeys(as: settings.layoutShortcut) else { return "这个快捷键用于单窗布局，请选择其他快捷键。" }
@@ -585,6 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func changePinShortcut(_ value: WindowShortcut) -> String? {
+        guard !value.hasSameKeys(as: settings.screenshotShortcut) else { return "这个快捷键用于截图，请选择其他快捷键。" }
         if let multi = settings.multiLayoutShortcut, value.hasSameKeys(as: multi) { return "这个快捷键用于组合布局，请选择其他快捷键。" }
         guard value.isValid else { return "请按住 Control、Option 或 Command，再按另一个键。" }
         guard !value.hasSameKeys(as: settings.shortcut) else { return "这个快捷键用于切换窗口，请选择其他快捷键。" }
@@ -626,6 +698,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             layoutShortcut.stop()
             multiLayoutShortcut.stop()
             pinShortcut.stop()
+            screenshotShortcut.stop()
+            screenshot.dismiss()
             quickLayout.dismiss()
             multiLayout.dismiss()
             pinnedWindows.stop()
@@ -648,6 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshPermissions() {
         permissions.refresh()
         guard !isPreview else { return }
+        startScreenshotShortcut()
         let accessibilityChanged = lastAccessibilityGranted != permissions.accessibilityGranted
         lastAccessibilityGranted = permissions.accessibilityGranted
         if lastScreenCaptureGranted != permissions.screenCaptureGranted {
@@ -667,14 +742,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 multiLayout.stop()
                 pinnedWindows.stop()
             }
-            if aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true,
+            if !screenshot.isPresented, !isShowingScreenshotPermission, settingsWindow?.isVisible != true, aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true,
+               accessibilityChanged || guideWindow?.isVisible == true,
                currentGuide != .accessibility || guideWindow?.isVisible != true {
                 presentGuide(.accessibility, manuallyOpened: guideOpenedManually)
             }
             return
         }
         if accessibilityChanged { startShortcuts() }
-        if guideWindow?.isVisible == true {
+        if !screenshot.isPresented, guideWindow?.isVisible == true {
             if currentGuide == .accessibility {
                 let nextGuide = guideOpenedManually
                     ? permissions.manualGuide
@@ -698,10 +774,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isPreview: Bool { Self.isPreviewMode }
 
     private var hasShortcutMessage: Bool {
-        permissions.shortcutMessage != nil || permissions.layoutShortcutMessage != nil || permissions.pinShortcutMessage != nil || permissions.multiLayoutShortcutMessage != nil
+        permissions.shortcutMessage != nil || permissions.layoutShortcutMessage != nil || permissions.pinShortcutMessage != nil || permissions.multiLayoutShortcutMessage != nil || permissions.screenshotShortcutMessage != nil
     }
 
     private func startShortcuts() {
+        startScreenshotShortcut()
         guard !isPreview, permissions.accessibilityGranted, !isRecordingShortcut else { return }
         let layoutStatus = layoutShortcut.start(settings.layoutShortcut)
         permissions.layoutShortcutMessage = layoutStatus == noErr ? nil :
@@ -802,6 +879,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         layoutShortcut.stop()
         multiLayoutShortcut.stop()
         pinShortcut.stop()
+        screenshotShortcut.stop()
+        screenshot.dismiss()
         switcher.stop()
         quickLayout.stop()
         multiLayout.stop()

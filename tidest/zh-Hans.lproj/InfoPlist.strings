@@ -1,1 +1,1 @@
-"NSScreenCaptureUsageDescription" = "Tidest 需要获取窗口截图，以便在切换窗口时显示预览。";
+"NSScreenCaptureUsageDescription" = "Tidest 使用屏幕录制权限来截图和显示窗口预览。";

@@ -5,6 +5,13 @@ import XCTest
 
 final class WindowShortcutTests: XCTestCase {
     @MainActor
+    func testScreenshotDefaultIsOptionAWithoutShift() throws {
+        XCTAssertEqual(WindowShortcut.screenshot.displayName, "Option + A")
+        XCTAssertTrue(WindowShortcut.screenshot.matches(try keyEvent(key: kVK_ANSI_A, flags: .option, characters: "a")))
+        XCTAssertFalse(WindowShortcut.screenshot.matches(try keyEvent(key: kVK_ANSI_A, flags: [.option, .shift], characters: "A")))
+    }
+
+    @MainActor
     func testRecorderWaitsForKeyReleaseAndDiscardsCancelledInput() throws {
         let recorder = ShortcutRecorder.RecorderButton()
         var recorded: [WindowShortcut] = []

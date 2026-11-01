@@ -11,6 +11,7 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(settings.displayMode, .carousel)
             XCTAssertEqual(settings.shortcut, .default)
             XCTAssertEqual(settings.layoutShortcut, .quickLayout)
+            XCTAssertEqual(settings.screenshotShortcut, .screenshot)
             XCTAssertEqual(settings.language, .traditionalChinese)
             XCTAssertEqual(settings.locale.identifier, "zh-Hant")
             XCTAssertEqual(settings.text("权限"), "權限")
@@ -114,6 +115,26 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(AppSettings(defaults: defaults).layoutShortcut, .quickLayout)
             defaults.set(Data("not JSON".utf8), forKey: "quickLayoutShortcut")
             XCTAssertEqual(AppSettings(defaults: defaults).layoutShortcut, .quickLayout)
+        }
+    }
+
+    @MainActor
+    func testScreenshotShortcutPersistsResetsAndPreviewDoesNotWrite() throws {
+        try withDefaults { defaults in
+            let custom = WindowShortcut(keyCode: 40, modifiers: [.control, .option], keyName: "K")
+            let settings = AppSettings(defaults: defaults)
+            settings.screenshotShortcut = custom
+            XCTAssertEqual(AppSettings(defaults: defaults).screenshotShortcut, custom)
+            let preview = AppSettings(defaults: defaults, persistChanges: false)
+            preview.screenshotShortcut = .screenshot
+            XCTAssertEqual(AppSettings(defaults: defaults).screenshotShortcut, custom)
+            settings.screenshotShortcut = .screenshot
+            XCTAssertEqual(AppSettings(defaults: defaults).screenshotShortcut, .screenshot)
+            let invalid = WindowShortcut(keyCode: 0, modifiers: [], keyName: "A")
+            defaults.set(try JSONEncoder().encode(invalid), forKey: "screenshotShortcut")
+            XCTAssertEqual(AppSettings(defaults: defaults).screenshotShortcut, .screenshot)
+            defaults.set(Data("not JSON".utf8), forKey: "screenshotShortcut")
+            XCTAssertEqual(AppSettings(defaults: defaults).screenshotShortcut, .screenshot)
         }
     }
 

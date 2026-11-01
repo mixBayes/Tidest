@@ -12,11 +12,12 @@ Choose individual windows, arrange them on screen, and keep frequently used fold
 - **Single-window layout:** place the window under your pointer in a half, quarter, or the full available screen area.
 - **Combined layout:** open a translucent fullscreen overlay, split regions directly on your screen, drag shared dividers, choose windows, and apply together.
 - **Dock window:** keep previews at either screen edge. Enable **Keep** to reopen closed Finder folders, macOS Terminal directories, and Safari or Chrome tabs.
+- **Screenshot:** select a region or window, add shapes, arrows, text or mosaic, then copy, save as PNG, or keep the image floating on screen.
 - **Make it yours:** customize shortcuts and choose English, Simplified Chinese, Traditional Chinese, Japanese, or Korean. Combined layout defaults to Option + Shift + Q.
 
 ## Get started
 
-Open Tidest and follow the permission guide. Accessibility lets Tidest bring your chosen window forward and arrange it on screen. Screen Recording is optional and enables window previews.
+Open Tidest and follow the permission guide. Accessibility lets Tidest bring your chosen window forward and arrange it on screen. Screen Recording enables window previews and screenshots. Taking screenshots does not require Accessibility permission.
 
 | Action | Default shortcut |
 | --- | --- |
@@ -24,8 +25,17 @@ Open Tidest and follow the permission guide. Accessibility lets Tidest bring you
 | Single-window layout | Option + Q |
 | Combined layout | Option + Shift + Q |
 | Dock window | Option + W |
+| Screenshot | Option + A |
 
-Change shortcuts in **Settings → Windows**. Click the current combination, hold Control, Option, or Command, then press another key; Shift may be added. Press Esc to cancel. If a shortcut is already in use, Tidest keeps the previous combination. The menu bar shows your current shortcuts.
+Change window shortcuts in **Settings → Windows** and the screenshot shortcut in **Settings → Screenshot**. Click the current combination, hold Control, Option, or Command, then press another key; Shift may be added. Press Esc to cancel. If a shortcut is already in use, Tidest keeps the previous combination. The menu bar shows your current shortcuts.
+
+### Screenshot
+
+Press **Option + A** or choose **Screenshot** from the menu bar. Drag to select a region, or click a highlighted window. Move or resize the selection using its edges and corner handles. Each screenshot stays within one display and preserves its original pixel resolution.
+
+Use the icon-only toolbar to add rectangles, ellipses, arrows, freehand strokes, text, or mosaic. Selecting a tool opens its options: colors and stroke widths for shapes, colors and font sizes for text, or three strengths for mosaic. Mosaic starts at the medium strength with larger blocks. Selecting an existing annotation opens its own options. Use undo or redo to revise your edits; the selection tool lets you move or delete an annotation.
+
+Choose **Done** or press **Enter** to copy the image; Enter while entering text edits the text. **Save** writes a PNG to a location you choose, and **Float** opens a movable, resizable floating reference. Press **Esc** to cancel without changing the clipboard. Canceling the save dialog returns to editing.
 
 ### Switch windows
 
@@ -185,6 +195,7 @@ Debug builds provide UI preview arguments for development. These previews use sa
 | Update states | `--ui-preview-about --ui-preview-update=<state>`, where state is `checking`, `up-to-date`, `available`, `failed`, or `download-failed`; uses sample responses and never opens a browser |
 | Window switcher | `--ui-preview-switcher`; optionally `--ui-preview-tiled`, `--ui-preview-count=150`, `--ui-preview-thumbnails`, or `--ui-preview-refresh` |
 | Single-window layout | `--ui-preview-layout`; optionally `--ui-preview-layout-constrained` |
+| Screenshot editor | `--ui-preview-screenshot`; uses a sample image without capturing your screen |
 | Combined layout | `--ui-preview-multi-layout`; add `--ui-preview-multi-layout-partial`, `--ui-preview-multi-layout-denied`, or `--ui-preview-multi-layout-size-limits` to check silent skipping |
 | Dock window | `--ui-preview-pinned`; optionally `--ui-preview-count=20` |
 | Preview language | `--ui-preview-language=<code>`, where code is `en`, `zh-Hans`, `zh-Hant`, `ja`, or `ko` |

@@ -364,3 +364,49 @@
 "请在系统设置中允许 Tidest 自动启动。" = "Allow Tidest to launch at login in System Settings.";
 "未能开启自动启动，请再试一次。" = "Could not enable launch at login. Please try again.";
 "未能关闭自动启动，请再试一次。" = "Could not disable launch at login. Please try again.";
+
+/* Screenshots */
+"截图" = "Screenshot";
+"截图快捷键" = "Screenshot shortcut";
+"用于截图和显示窗口预览" = "Take screenshots and show window previews";
+"框选屏幕内容，标注后复制或保存" = "Select an area, annotate, then copy or save";
+"拖动框选，单击选择窗口；按 Esc 取消。" = "Drag to select an area, click to select a window, or press Esc to cancel.";
+"未开启时无法截图，窗口预览显示应用图标，仍可照常切换窗口。" = "Without permission, screenshots are unavailable and window previews show app icons. You can still switch windows.";
+"这个快捷键用于截图，请选择其他快捷键。" = "This shortcut is used for screenshots. Choose another.";
+"截图需要屏幕录制权限" = "Screenshots need Screen Recording permission";
+"请在系统设置中允许 Tidest 录制屏幕，然后重新截图。" = "Allow Tidest to record your screen in System Settings, then try taking a screenshot again.";
+"前往设置" = "Open Settings";
+
+"保存截图" = "Save screenshot";
+"好" = "OK";
+"文字" = "Text";
+"无法保存到这个位置，请选择其他位置再试一次。" = "Could not save to this location. Choose another location and try again.";
+"暂时无法保存截图，请再试一次。" = "Could not save the screenshot. Please try again.";
+"暂时无法复制截图，请再试一次。" = "Could not copy the screenshot. Please try again.";
+"暂时无法截图" = "Could not take a screenshot";
+"椭圆" = "Ellipse";
+"画笔" = "Pen";
+"矩形" = "Rectangle";
+"箭头" = "Arrow";
+"请确认屏幕录制权限已开启，然后重试。" = "Check that Screen Recording permission is enabled, then try again.";
+"悬浮" = "Float";
+"选择" = "Select";
+"重试" = "Try again";
+"马赛克" = "Mosaic";
+
+"拖动选择范围，单击选择窗口，按 Esc 取消" = "Drag to select an area, click to select a window, Esc to cancel";
+"输入文字" = "Enter text";
+"撤销" = "Undo";
+"重做" = "Redo";
+"删除标注" = "Delete annotation";
+"红色" = "Red";
+"黄色" = "Yellow";
+"绿色" = "Green";
+"蓝色" = "Blue";
+"白色" = "White";
+"黑色" = "Black";
+"细" = "Thin";
+"中" = "Medium";
+"粗" = "Thick";
+"线条粗细" = "Line width";
+"Enter 完成 · Esc 取消" = "Enter to finish · Esc to cancel";

@@ -1,1 +1,1 @@
-"NSScreenCaptureUsageDescription" = "Tidest は、ウインドウの切り替え時にプレビューを表示するため、ウインドウの画像を取得します。";
+"NSScreenCaptureUsageDescription" = "Tidest は、スクリーンショットの撮影とウインドウのプレビュー表示に画面収録の許可を使用します。";

@@ -6,8 +6,8 @@ struct SettingsView: View {
     // Grouped macOS forms already inset each row by 10pt.
     private static let sectionPadding: CGFloat = 2
 
-    private enum SettingsTab { case windows, general }
-    private enum ShortcutField { case switching, layout, multiLayout, pinning }
+    private enum SettingsTab { case windows, screenshot, general }
+    private enum ShortcutField { case switching, layout, multiLayout, pinning, screenshot }
 
     @ObservedObject var permissions: PermissionStore
     @ObservedObject var settings: AppSettings
@@ -17,6 +17,7 @@ struct SettingsView: View {
     var onLayoutShortcutChange: (WindowShortcut) -> String?
     var onMultiLayoutShortcutChange: (WindowShortcut?) -> String?
     var onPinShortcutChange: (WindowShortcut) -> String?
+    var onScreenshotShortcutChange: (WindowShortcut) -> String?
     var onPinEnabledChange: (Bool) -> Void
     @State private var selectedTab = SettingsTab.windows
     @State private var recordingShortcut: ShortcutField?
@@ -24,6 +25,7 @@ struct SettingsView: View {
     @State private var layoutShortcutMessage: String?
     @State private var multiLayoutShortcutMessage: String?
     @State private var pinShortcutMessage: String?
+    @State private var screenshotShortcutMessage: String?
 
     init(permissions: PermissionStore, settings: AppSettings? = nil, launchAtLogin: LaunchAtLoginStore,
          onShortcutChange: @escaping (WindowShortcut) -> String?,
@@ -31,6 +33,7 @@ struct SettingsView: View {
          onLayoutShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
          onMultiLayoutShortcutChange: @escaping (WindowShortcut?) -> String? = { _ in nil },
          onPinShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
+         onScreenshotShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
          onPinEnabledChange: @escaping (Bool) -> Void = { _ in }) {
         self.permissions = permissions
         self.settings = settings ?? .shared
@@ -40,6 +43,7 @@ struct SettingsView: View {
         self.onLayoutShortcutChange = onLayoutShortcutChange
         self.onMultiLayoutShortcutChange = onMultiLayoutShortcutChange
         self.onPinShortcutChange = onPinShortcutChange
+        self.onScreenshotShortcutChange = onScreenshotShortcutChange
         self.onPinEnabledChange = onPinEnabledChange
     }
 
@@ -72,6 +76,18 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("windowSettingsPanel")
+                case .screenshot:
+                    VStack(alignment: .leading, spacing: 18) {
+                        settingsGroup { screenshotSettings }
+                        settingsGroup {
+                            permissionRow("屏幕录制", purpose: "用于截图和显示窗口预览", icon: "record.circle",
+                                          granted: permissions.screenCaptureGranted, identifier: "screenshotPermission",
+                                          action: permissions.openScreenCaptureSettings)
+                        }
+                    }
+                    .padding(16)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("screenshotSettingsPanel")
                 case .general:
                     VStack(alignment: .leading, spacing: 18) {
                         settingsGroup { languageSettings }
@@ -122,6 +138,7 @@ struct SettingsView: View {
     private var settingsTabs: some View {
         HStack(spacing: 2) {
             settingsTab(.windows, title: "窗口", identifier: "windowSettingsTab")
+            settingsTab(.screenshot, title: "截图", identifier: "screenshotSettingsTab")
             settingsTab(.general, title: "通用", identifier: "generalSettingsTab")
         }
         .padding(3)
@@ -307,6 +324,37 @@ struct SettingsView: View {
         }
     }
 
+    private var screenshotSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            permissionLabel("截图", purpose: "框选屏幕内容，标注后复制或保存", icon: "viewfinder")
+            HStack {
+                Text(settings.text("截图快捷键"))
+                Spacer()
+                ShortcutRecorder(shortcut: settings.screenshotShortcut, settings: settings,
+                    isRecording: recordingBinding(for: .screenshot),
+                    onChange: { screenshotShortcutMessage = onScreenshotShortcutChange($0) },
+                    onInvalid: { screenshotShortcutMessage = "请按住 Control、Option 或 Command，再按另一个键。" },
+                    onRecordingChange: { updateRecording($0, for: .screenshot) },
+                    accessibilityIdentifier: "screenshotShortcutRecorder", labelKey: "截图快捷键")
+                    .frame(width: 180, height: 28)
+            }
+            HStack {
+                Text(settings.text(recordingShortcut == .screenshot ? "按 Esc 取消" : "点击快捷键，再按下新组合"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Button(settings.text("恢复默认")) { screenshotShortcutMessage = onScreenshotShortcutChange(.screenshot) }
+                    .disabled(settings.screenshotShortcut.hasSameKeys(as: .screenshot) || isRecordingAnyShortcut)
+                    .accessibilityIdentifier("resetScreenshotShortcut")
+            }
+            if let message = screenshotShortcutMessage ?? permissions.screenshotShortcutMessage {
+                Text(settings.text(message)).font(.system(size: 11)).foregroundStyle(.orange)
+                    .accessibilityIdentifier("screenshotShortcutMessage")
+            }
+            Text(settings.text("拖动框选，单击选择窗口；按 Esc 取消。"))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
     private var multiLayoutSettings: some View {
         VStack(alignment: .leading, spacing: 12) {
             permissionLabel("组合布局", purpose: "在屏幕上划分区域，一次排列多个窗口", icon: "rectangle.3.group",
@@ -408,6 +456,7 @@ struct SettingsView: View {
             case .layout: layoutShortcutMessage = nil
             case .multiLayout: multiLayoutShortcutMessage = nil
             case .pinning: pinShortcutMessage = nil
+            case .screenshot: screenshotShortcutMessage = nil
             }
         }
         onRecordingChange(isRecordingAnyShortcut)
@@ -465,11 +514,11 @@ struct SettingsView: View {
                           granted: permissions.accessibilityGranted, identifier: "accessibilityPermission",
                           action: permissions.openAccessibilitySettings)
             Divider()
-            permissionRow("屏幕录制 · 可选", purpose: "用于显示窗口预览", icon: "record.circle",
+            permissionRow("屏幕录制", purpose: "用于截图和显示窗口预览", icon: "record.circle",
                           granted: permissions.screenCaptureGranted, identifier: "screenCapturePermission",
                           action: permissions.openScreenCaptureSettings)
             Divider()
-            Text(settings.text("未开启时显示应用图标，仍可照常切换窗口。"))
+            Text(settings.text("未开启时无法截图，窗口预览显示应用图标，仍可照常切换窗口。"))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

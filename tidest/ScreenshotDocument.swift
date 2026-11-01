@@ -1,0 +1,219 @@
+import AppKit
+
+enum ScreenshotTool: Int, CaseIterable {
+    case select, rectangle, ellipse, arrow, pen, text, mosaic
+
+    var titleKey: String {
+        switch self {
+        case .select: "选择"
+        case .rectangle: "矩形"
+        case .ellipse: "椭圆"
+        case .arrow: "箭头"
+        case .pen: "画笔"
+        case .text: "文字"
+        case .mosaic: "马赛克"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .select: "cursorarrow"
+        case .rectangle: "rectangle"
+        case .ellipse: "oval"
+        case .arrow: "arrow.up.right"
+        case .pen: "pencil.tip"
+        case .text: "a.square"
+        case .mosaic: "checkerboard.rectangle"
+        }
+    }
+}
+
+struct ScreenshotAnnotation {
+    let id: UUID
+    var tool: ScreenshotTool
+    var points: [CGPoint]
+    var color: NSColor
+    var width: CGFloat
+    var text = ""
+    var fontSize: CGFloat
+    var mosaicBlockSize: CGFloat
+
+    init(tool: ScreenshotTool, points: [CGPoint], color: NSColor, width: CGFloat, text: String = "",
+         fontSize: CGFloat = 18, mosaicBlockSize: CGFloat = 24) {
+        id = UUID()
+        self.tool = tool
+        self.points = points
+        self.color = color
+        self.width = width
+        self.text = text
+        self.fontSize = fontSize
+        self.mosaicBlockSize = mosaicBlockSize
+    }
+
+    var frame: CGRect {
+        guard let first = points.first else { return .zero }
+        if tool == .text {
+            let size = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)])
+            return CGRect(origin: first, size: CGSize(width: max(20, size.width), height: max(24, size.height)))
+        }
+        return points.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }.standardized
+    }
+
+    mutating func translate(by delta: CGPoint) {
+        points = points.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+    }
+}
+
+enum ScreenshotGeometry {
+    static func rectangle(from start: CGPoint, to end: CGPoint, within bounds: CGRect) -> CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+               width: abs(end.x - start.x), height: abs(end.y - start.y)).intersection(bounds)
+    }
+
+    static func moved(_ rect: CGRect, by delta: CGPoint, within bounds: CGRect) -> CGRect {
+        let size = CGSize(width: min(rect.width, bounds.width), height: min(rect.height, bounds.height))
+        return CGRect(x: min(max(bounds.minX, rect.minX + delta.x), bounds.maxX - size.width),
+                      y: min(max(bounds.minY, rect.minY + delta.y), bounds.maxY - size.height),
+                      width: size.width, height: size.height)
+    }
+
+    // Clockwise from the bottom-left, using AppKit's bottom-left origin.
+    static func handles(for rect: CGRect) -> [CGPoint] {
+        [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.midX, y: rect.minY),
+         CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.midY),
+         CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.midX, y: rect.maxY),
+         CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.midY)]
+    }
+
+    static func resized(_ rect: CGRect, handle: Int, to point: CGPoint, within bounds: CGRect) -> CGRect {
+        let point = CGPoint(x: min(max(point.x, bounds.minX), bounds.maxX), y: min(max(point.y, bounds.minY), bounds.maxY))
+        var minX = rect.minX, maxX = rect.maxX, minY = rect.minY, maxY = rect.maxY
+        if [0, 6, 7].contains(handle) { minX = point.x }
+        if [2, 3, 4].contains(handle) { maxX = point.x }
+        if [0, 1, 2].contains(handle) { minY = point.y }
+        if [4, 5, 6].contains(handle) { maxY = point.y }
+        return rectangle(from: CGPoint(x: minX, y: minY), to: CGPoint(x: maxX, y: maxY), within: bounds)
+    }
+
+    static func pixelRect(_ rect: CGRect, canvasSize: CGSize, imageSize: CGSize) -> CGRect {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return .zero }
+        let sx = imageSize.width / canvasSize.width, sy = imageSize.height / canvasSize.height
+        let result = CGRect(x: rect.minX * sx, y: rect.minY * sy, width: rect.width * sx, height: rect.height * sy).integral
+        return result.intersection(CGRect(origin: .zero, size: imageSize))
+    }
+}
+
+@MainActor
+final class ScreenshotDocument {
+    let image: CGImage
+    let canvasSize: CGSize
+    var selection: CGRect?
+    var annotations: [ScreenshotAnnotation] = []
+    private var undoStates: [(CGRect?, [ScreenshotAnnotation])] = []
+    private var redoStates: [(CGRect?, [ScreenshotAnnotation])] = []
+
+    init(image: CGImage, canvasSize: CGSize) {
+        self.image = image
+        self.canvasSize = canvasSize
+    }
+
+    var canUndo: Bool { !undoStates.isEmpty }
+    var canRedo: Bool { !redoStates.isEmpty }
+
+    func checkpoint() {
+        undoStates.append((selection, annotations))
+        redoStates.removeAll()
+    }
+
+    func cancelEdit() {
+        guard let state = undoStates.popLast() else { return }
+        (selection, annotations) = state
+    }
+
+    func undo() {
+        guard let state = undoStates.popLast() else { return }
+        redoStates.append((selection, annotations))
+        (selection, annotations) = state
+    }
+
+    func redo() {
+        guard let state = redoStates.popLast() else { return }
+        undoStates.append((selection, annotations))
+        (selection, annotations) = state
+    }
+
+    func render() -> CGImage? {
+        guard let selection, selection.width >= 1, selection.height >= 1 else { return nil }
+        let imageSize = CGSize(width: image.width, height: image.height)
+        let pixels = ScreenshotGeometry.pixelRect(selection, canvasSize: canvasSize, imageSize: imageSize)
+        guard !pixels.isNull, pixels.width > 0, pixels.height > 0,
+              let context = CGContext(data: nil, width: Int(pixels.width), height: Int(pixels.height),
+                                      bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let sx = imageSize.width / canvasSize.width, sy = imageSize.height / canvasSize.height
+        context.translateBy(x: -pixels.minX, y: -pixels.minY)
+        context.scaleBy(x: sx, y: sy)
+        context.draw(image, in: CGRect(origin: .zero, size: canvasSize))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for annotation in annotations { draw(annotation, in: context) }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
+    }
+
+    func draw(_ annotation: ScreenshotAnnotation, in context: CGContext) {
+        guard let start = annotation.points.first else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setStrokeColor(annotation.color.cgColor)
+        context.setFillColor(annotation.color.cgColor)
+        context.setLineWidth(annotation.width)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        switch annotation.tool {
+        case .select: break
+        case .rectangle: context.stroke(annotation.frame)
+        case .ellipse: context.strokeEllipse(in: annotation.frame)
+        case .arrow:
+            guard let end = annotation.points.last else { return }
+            context.move(to: start)
+            context.addLine(to: end)
+            context.strokePath()
+            let angle = atan2(end.y - start.y, end.x - start.x)
+            let length = max(12, annotation.width * 4)
+            context.move(to: CGPoint(x: end.x - cos(angle - .pi / 6) * length, y: end.y - sin(angle - .pi / 6) * length))
+            context.addLine(to: end)
+            context.addLine(to: CGPoint(x: end.x - cos(angle + .pi / 6) * length, y: end.y - sin(angle + .pi / 6) * length))
+            context.strokePath()
+        case .pen:
+            context.move(to: start)
+            for point in annotation.points.dropFirst() { context.addLine(to: point) }
+            if annotation.points.count == 1 { context.addLine(to: CGPoint(x: start.x + 0.1, y: start.y)) }
+            context.strokePath()
+        case .text:
+            (annotation.text as NSString).draw(at: start, withAttributes: [
+                .font: NSFont.systemFont(ofSize: annotation.fontSize), .foregroundColor: annotation.color
+            ])
+        case .mosaic:
+            drawMosaic(in: annotation.frame, blockSize: annotation.mosaicBlockSize, context: context)
+        }
+    }
+
+    private func drawMosaic(in rect: CGRect, blockSize: CGFloat, context: CGContext) {
+        let rect = rect.intersection(CGRect(origin: .zero, size: canvasSize))
+        guard rect.width > 0, rect.height > 0 else { return }
+        let sx = CGFloat(image.width) / canvasSize.width, sy = CGFloat(image.height) / canvasSize.height
+        let crop = CGRect(x: rect.minX * sx, y: (canvasSize.height - rect.maxY) * sy,
+                          width: rect.width * sx, height: rect.height * sy).integral
+        guard let source = image.cropping(to: crop),
+              let small = CGContext(data: nil, width: max(1, Int(rect.width / blockSize)), height: max(1, Int(rect.height / blockSize)),
+                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        small.interpolationQuality = .low
+        small.draw(source, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+        guard let pixelated = small.makeImage() else { return }
+        context.interpolationQuality = .none
+        context.draw(pixelated, in: rect)
+    }
+}

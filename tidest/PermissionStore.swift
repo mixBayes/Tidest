@@ -21,6 +21,7 @@ final class PermissionStore: ObservableObject {
     @Published var shortcutMessage: String?
     @Published var layoutShortcutMessage: String?
     @Published var multiLayoutShortcutMessage: String?
+    @Published var screenshotShortcutMessage: String?
     @Published var pinShortcutMessage: String?
     private let preview: Bool
     private let defaults: UserDefaults

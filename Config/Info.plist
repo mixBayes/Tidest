@@ -25,6 +25,6 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>Tidest reads the folder or tabs of a window you choose to keep, and reopens them when you click it.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Tidest needs window screenshots to show previews while switching windows.</string>
+    <string>Tidest uses Screen Recording permission to take screenshots and show window previews.</string>
 </dict>
 </plist>
