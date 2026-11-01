@@ -64,6 +64,46 @@ final class SettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testLaunchAtLoginFitsAndCanBeChangedInEveryLanguage() throws {
+        for (language, general, label) in [
+            ("zh-Hans", "通用", "开机自动启动"),
+            ("zh-Hant", "一般", "開機自動啟動"),
+            ("en", "General", "Launch at login"),
+            ("ja", "一般", "ログイン時に起動"),
+            ("ko", "일반", "로그인 시 자동 실행")
+        ] {
+            let app = launchSettings(language: language)
+            selectSettingsTab(general, in: app)
+            let toggle = app.descendants(matching: .any)["launchAtLoginToggle"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 2))
+            XCTAssertTrue(app.staticTexts[label].exists)
+            XCTAssertTrue(toggle.isHittable)
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(toggle.frame))
+            XCTAssertFalse(app.buttons["launchAtLoginSystemSettings"].exists)
+            let initial = String(describing: try XCTUnwrap(toggle.value))
+            toggle.click()
+            XCTAssertNotEqual(String(describing: try XCTUnwrap(toggle.value)), initial)
+            toggle.click()
+            XCTAssertEqual(String(describing: try XCTUnwrap(toggle.value)), initial)
+            saveScreenshot(app, name: "launch-at-login-\(language)")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testLaunchAtLoginApprovalKeepsSettingsUsable() {
+        let app = launchSettings(language: "zh-Hans", additionalArguments: ["--ui-preview-login-approval"])
+        selectSettingsTab("通用", in: app)
+        XCTAssertTrue(app.staticTexts["launchAtLoginApprovalMessage"].exists)
+        let button = app.buttons["launchAtLoginSystemSettings"]
+        XCTAssertTrue(button.isHittable)
+        button.click()
+        XCTAssertTrue(picker(app, identifier: "languagePicker").isEnabled)
+        XCTAssertTrue(app.windows.firstMatch.isHittable)
+        saveScreenshot(app, name: "launch-at-login-approval")
+    }
+
+    @MainActor
     func testAnonymousUsageSwitchFitsAndCanBeChangedInEveryLanguage() throws {
         for (language, general, label) in [
             ("zh-Hans", "通用", "发送匿名使用信息"),
@@ -361,14 +401,14 @@ final class SettingsUITests: XCTestCase {
         let general = app.buttons["generalSettingsTab"].isSelected
         let fitted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let size = app.windows[title].frame.size
-            return general ? size.height < initial.height - 100 : abs(size.height - initial.height) <= 1
+            return general ? size.height < initial.height : abs(size.height - initial.height) <= 1
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [fitted], timeout: 3), .completed)
         let size = app.windows[title].frame.size
         XCTAssertLessThanOrEqual(size.width, 500)
         XCTAssertLessThanOrEqual(size.height, 720)
         XCTAssertEqual(size.width, initial.width, accuracy: 1)
-        if general { XCTAssertLessThan(size.height, initial.height - 100) }
+        if general { XCTAssertLessThan(size.height, initial.height) }
         else { XCTAssertEqual(size.height, initial.height, accuracy: 1) }
     }
 

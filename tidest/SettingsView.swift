@@ -11,6 +11,7 @@ struct SettingsView: View {
 
     @ObservedObject var permissions: PermissionStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var launchAtLogin: LaunchAtLoginStore
     var onShortcutChange: (WindowShortcut) -> String?
     var onRecordingChange: (Bool) -> Void
     var onLayoutShortcutChange: (WindowShortcut) -> String?
@@ -24,7 +25,7 @@ struct SettingsView: View {
     @State private var multiLayoutShortcutMessage: String?
     @State private var pinShortcutMessage: String?
 
-    init(permissions: PermissionStore, settings: AppSettings? = nil,
+    init(permissions: PermissionStore, settings: AppSettings? = nil, launchAtLogin: LaunchAtLoginStore,
          onShortcutChange: @escaping (WindowShortcut) -> String?,
          onRecordingChange: @escaping (Bool) -> Void,
          onLayoutShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
@@ -33,6 +34,7 @@ struct SettingsView: View {
          onPinEnabledChange: @escaping (Bool) -> Void = { _ in }) {
         self.permissions = permissions
         self.settings = settings ?? .shared
+        self.launchAtLogin = launchAtLogin
         self.onShortcutChange = onShortcutChange
         self.onRecordingChange = onRecordingChange
         self.onLayoutShortcutChange = onLayoutShortcutChange
@@ -73,6 +75,7 @@ struct SettingsView: View {
                 case .general:
                     VStack(alignment: .leading, spacing: 18) {
                         settingsGroup { languageSettings }
+                        settingsGroup { launchAtLoginSettings }
                         settingsGroup { anonymousUsageSettings }
                         VStack(alignment: .leading, spacing: 8) {
                             Text(settings.text("权限"))
@@ -96,8 +99,20 @@ struct SettingsView: View {
         .environment(\.locale, settings.locale)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settingsPanel")
-        .onAppear { permissions.refresh() }
-        .onChange(of: selectedTab) { _, _ in stopRecording() }
+        .onAppear {
+            permissions.refresh()
+            launchAtLogin.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            launchAtLogin.refresh()
+        }
+        .onChange(of: selectedTab) { _, _ in
+            stopRecording()
+            launchAtLogin.refresh()
+        }
         .onChange(of: settings.pinningEnabled) { _, enabled in
             if !enabled { stopRecording() }
         }
@@ -179,6 +194,37 @@ struct SettingsView: View {
             .fixedSize()
             .frame(width: 180, alignment: .trailing)
             .accessibilityIdentifier("languagePicker")
+        }
+    }
+
+    private var launchAtLoginSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(settings.text("开机自动启动"), isOn: Binding(
+                get: { launchAtLogin.isEnabled },
+                set: { launchAtLogin.setEnabled($0) }
+            ))
+            .toggleStyle(.switch)
+            .accessibilityIdentifier("launchAtLoginToggle")
+            Text(settings.text("登录 Mac 后自动启动 Tidest。"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if launchAtLogin.requiresApproval {
+                Text(settings.text("请在系统设置中允许 Tidest 自动启动。"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("launchAtLoginApprovalMessage")
+                Button(settings.text("打开系统设置")) { launchAtLogin.openSystemSettings() }
+                    .accessibilityIdentifier("launchAtLoginSystemSettings")
+            }
+            if let key = launchAtLogin.errorKey {
+                Text(settings.text(key))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("launchAtLoginError")
+            }
         }
     }
 

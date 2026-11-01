@@ -26,6 +26,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return controller
     }()
     private let settings = AppSettings.shared
+    private lazy var launchAtLogin: LaunchAtLoginStore = {
+        #if DEBUG
+        if isPreview {
+            return .preview(requiresApproval: ProcessInfo.processInfo.arguments.contains("--ui-preview-login-approval"))
+        }
+        #endif
+        return LaunchAtLoginStore()
+    }()
     private lazy var pinnedWindows: PinnedWindowsController = {
         let controller = PinnedWindowsController(settings: settings, catalog: switcher.catalog)
         controller.onActivateCombination = { [weak self] in self?.multiLayout.dismiss() }
@@ -400,7 +408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SettingsView(permissions: permissions, settings: settings,
+            window.contentView = NSHostingView(rootView: SettingsView(permissions: permissions, settings: settings, launchAtLogin: launchAtLogin,
                 onShortcutChange: { [weak self] value in self?.changeShortcut(value) },
                 onRecordingChange: { [weak self] recording in self?.setShortcutRecording(recording) },
                 onLayoutShortcutChange: { [weak self] value in self?.changeLayoutShortcut(value) },

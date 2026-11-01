@@ -357,3 +357,10 @@
 "部分窗口未能恢复，请再试一次。" = "Some windows could not be restored. Please try again.";
 
 "组合名称" = "Group name";
+
+/* Launch at login */
+"开机自动启动" = "Launch at login";
+"登录 Mac 后自动启动 Tidest。" = "Start Tidest automatically when you log in to your Mac.";
+"请在系统设置中允许 Tidest 自动启动。" = "Allow Tidest to launch at login in System Settings.";
+"未能开启自动启动，请再试一次。" = "Could not enable launch at login. Please try again.";
+"未能关闭自动启动，请再试一次。" = "Could not disable launch at login. Please try again.";
