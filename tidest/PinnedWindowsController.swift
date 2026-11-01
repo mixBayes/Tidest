@@ -39,6 +39,7 @@ final class PinnedWindowsController {
     private let layoutService = WindowLayoutService()
     private let combinationLayoutService = MultiWindowLayoutService()
     private var combinationWindows: [UUID: [UUID: WindowItem]] = [:]
+    private var combinationRestorationTasks: [UUID: Task<Void, Never>] = [:]
     private var placingCombinationID: UUID?
     private var renameAlert: NSAlert?
     private let windowHighlight = PinnedWindowHighlight()
@@ -216,6 +217,8 @@ final class PinnedWindowsController {
         restorationTask = nil
         restoringIDs.removeAll()
         for id in Array(entryTasks.keys) { cancelEntryTask(id) }
+        for task in combinationRestorationTasks.values { task.cancel() }
+        combinationRestorationTasks.removeAll()
         combinationLayoutService.stop()
         captureEpoch = UUID()
         panel?.orderOut(nil)
@@ -764,6 +767,7 @@ final class PinnedWindowsController {
               let screen = NSScreen.screens.first(where: { displayID($0) == snapshot.display.id }) else {
             throw PinnedWindowLaunchError.windowUnavailable
         }
+        let originals = previewMode ? [:] : await captureCombinationOrigins(snapshot.windows)
         var savedWindows: [UUID: SavedPinnedWindow] = [:]
         for leaf in snapshot.root.leafIDs {
             try Task.checkCancellation()
@@ -775,7 +779,8 @@ final class PinnedWindowsController {
         while windows.contains(where: { $0.title == settings.text("组合 %@", String(number)) }) { number += 1 }
         let combination = SavedPinnedCombination(name: settings.text("组合 %@", String(number)),
             root: snapshot.root, windows: savedWindows, displayID: snapshot.display.id,
-            width: snapshot.display.visibleFrame.width, height: snapshot.display.visibleFrame.height)
+            width: snapshot.display.visibleFrame.width, height: snapshot.display.visibleFrame.height,
+            originalWindows: originals)
         let entry = PinnedWindowEntry(combination: combination)
         // Publish the whole item only after every member and the disk write succeed.
         var entries = windows
@@ -830,6 +835,29 @@ final class PinnedWindowsController {
         }
         highlight(entry.id)
         try await Task.sleep(for: .milliseconds(700))
+    }
+
+    private func captureCombinationOrigins(_ members: [UUID: WindowItem]) async -> [UUID: SavedCombinationWindowOrigin] {
+        let topology = LayoutDisplay.current()
+        var originals: [UUID: SavedCombinationWindowOrigin] = [:]
+        // Read every position before capturing reopen targets, which can activate applications.
+        for (leaf, window) in members {
+            guard !Task.isCancelled, isEnabled else { return [:] }
+            let app = NSRunningApplication(processIdentifier: window.processID)
+            guard let launchDate = app.flatMap(WindowCatalog.processLaunchDate),
+                  let captureID = window.captureID else { continue }
+            let task = Task.detached(priority: .userInitiated) { () -> CGRect? in
+                guard !Task.isCancelled else { return nil }
+                AXUIElementSetMessagingTimeout(window.element, 0.15)
+                guard AXAccess.windowID(window.element) == captureID else { return nil }
+                return AXAccess.frame(window.element)
+            }
+            let frame = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard let frame, app.flatMap(WindowCatalog.processLaunchDate) == launchDate else { continue }
+            originals[leaf] = SavedCombinationWindowOrigin(
+                choice: LayoutWindowChoice(window: window, processLaunchDate: launchDate), frame: frame, displays: topology)
+        }
+        return !Task.isCancelled && LayoutDisplay.current() == topology ? originals : [:]
     }
 
     @discardableResult
@@ -967,7 +995,7 @@ final class PinnedWindowsController {
     }
 
     private func removeEntryFromShelf(_ id: UUID) {
-        guard isEnabled, !busyIDs.contains(id), windows.contains(where: { $0.id == id }) else { return }
+        guard isEnabled, !busyIDs.contains(id), let entry = windows.first(where: { $0.id == id }) else { return }
         let remaining = windows.filter { $0.id != id }
         guard replaceEntries(remaining) else { return }
         cancelEntryTask(id)
@@ -976,6 +1004,30 @@ final class PinnedWindowsController {
         thumbnails[id] = nil
         confirmedClosedIDs.remove(id)
         render()
+        if let combination = entry.combination { restoreCombinationOrigins(combination) }
+    }
+
+    private func restoreCombinationOrigins(_ combination: SavedPinnedCombination) {
+        guard !previewMode, combination.originalWindows?.isEmpty == false else { return }
+        let id = combination.id
+        combinationRestorationTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            defer { combinationRestorationTasks[id] = nil }
+            // Only find existing windows. Unpinning must never launch an application.
+            let currentWindows = await catalog.load()
+            guard !Task.isCancelled, isEnabled else { return }
+            let choices = currentWindows.map { window in
+                LayoutWindowChoice(window: window, processLaunchDate:
+                    NSRunningApplication(processIdentifier: window.processID).flatMap(WindowCatalog.processLaunchDate))
+            }
+            let topology = LayoutDisplay.current()
+            let requests = combination.restorationRequests(using: choices, on: topology)
+            let result = await combinationLayoutService.apply(requests, topology: topology, restoring: true)
+            let failures = result.outcomes.filter { !$0.status.isSuccess }.count
+            if failures > 0 {
+                Self.diagnostics.notice("Unpinned combination restore skipped=\(failures) id=\(id.uuidString, privacy: .public)")
+            }
+        }
     }
 
     private func activateEntry(_ id: UUID) {

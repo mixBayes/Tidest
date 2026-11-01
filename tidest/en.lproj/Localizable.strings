@@ -353,6 +353,7 @@
 "组合未能保存，请再试一次。" = "Could not save the group. Please try again.";
 "组合 %@" = "Group %@";
 "恢复这组窗口" = "Restore this group of windows";
+"移除组合，并尝试恢复窗口原来的位置和大小" = "Remove this group and try to restore the windows’ original positions and sizes";
 "部分窗口未能恢复，请再试一次。" = "Some windows could not be restored. Please try again.";
 
 "组合名称" = "Group name";

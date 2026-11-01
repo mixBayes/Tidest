@@ -1077,9 +1077,9 @@ final class PinnedWindowCardView: NSView {
         addSubview(retainButton)
         renameButton.isBordered = false
         renameButton.imagePosition = .imageOnly
-        renameButton.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        renameButton.contentTintColor = PinnedSidebarColors.muted
+        renameButton.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        renameButton.contentTintColor = .secondaryLabelColor
         renameButton.target = self
         renameButton.action = #selector(renameCombination)
         renameButton.isHidden = true
@@ -1104,7 +1104,9 @@ final class PinnedWindowCardView: NSView {
         renameButton.setAccessibilityIdentifier("pinnedRename-\(window.id.uuidString)")
         retainButton.state = retained ? .on : .off
         retainButton.isEnabled = !busy
-        retainButton.toolTip = settings.text(retained
+        let restoresCombination = window.combination?.originalWindows?.isEmpty == false
+        let removalHelp = restoresCombination ? "移除组合，并尝试恢复窗口原来的位置和大小" : "不会关闭窗口"
+        retainButton.toolTip = settings.text(restoresCombination ? removalHelp : retained
             ? (window.isClosed || window.combination != nil ? "取消保留后，此项会从停靠栏移除" : "取消保留后，窗口关闭时会从停靠栏移除")
             : "关闭后仍保留")
         retainButton.setAccessibilityIdentifier("pinnedRetain-\(window.id.uuidString)")
@@ -1127,7 +1129,7 @@ final class PinnedWindowCardView: NSView {
         let remove = NSMenuItem(title: settings.text("从停靠栏移除"), action: #selector(removeFromShelf), keyEquivalent: "")
         remove.target = self
         remove.isEnabled = !busy
-        remove.toolTip = settings.text("不会关闭窗口")
+        remove.toolTip = settings.text(removalHelp)
         contextMenu.autoenablesItems = false
         contextMenu.addItem(remove)
         openButton.menu = contextMenu
@@ -1269,9 +1271,15 @@ final class PinnedWindowCardView: NSView {
         let diameter = Self.closedIndicatorDiameter
         if showsRename {
             titleLabel.frame.size.width = min(titleLabel.fittingSize.width,
-                max(0, titleLabel.frame.width - 24))
-            renameButton.frame = CGRect(x: titleLabel.frame.maxX + 2, y: titleLabel.frame.midY - 12,
-                                        width: 22, height: 24)
+                max(0, titleLabel.frame.width - 30))
+            renameButton.frame = CGRect(x: titleLabel.frame.maxX + 2, y: titleLabel.frame.midY - 14,
+                                        width: 28, height: 28)
+            if let cell = renameButton.cell as? NSButtonCell {
+                // Align the square's body, excluding the pencil's overhang.
+                // A half-point optical correction matches the label's visible glyphs.
+                let body = renameButton.convert(cell.imageRect(forBounds: renameButton.bounds), to: self)
+                renameButton.frame.origin.y += titleLabel.frame.midY - body.midY - 0.5
+            }
         }
         renameButton.isHidden = !showsCaption || !showsRename || !hovered || dragging
         // Align the two text lines. Keep the dot after the status so it never

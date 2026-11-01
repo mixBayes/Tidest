@@ -4,6 +4,133 @@ import XCTest
 
 @MainActor
 final class PinnedLayoutCombinationTests: XCTestCase {
+    func testOriginalPositionsSurviveRestartAndReopenedMemberUpdates() throws {
+        let suite = "com.mixbayes.tidest.tests.combination-origins.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        var combination = makeCombination()
+        let leaf = combination.root.leafIDs[0]
+        let choice = originChoice(captureID: 11)
+        let frame = CGRect(x: 120, y: 90, width: 800, height: 600)
+        let original = try XCTUnwrap(SavedCombinationWindowOrigin(choice: choice, frame: frame, displays: [originDisplay()]))
+        combination.originalWindows = [leaf: original]
+        // Activation replaces saved member identities when it reopens windows.
+        combination.windows[leaf] = savedWindow()
+        try settings.savePinnedWindows([PinnedWindowEntry(combination: combination)])
+        guard case .combination(let restored) = try XCTUnwrap(AppSettings(defaults: defaults).loadSavedPinnedItems().first)
+        else { return XCTFail("Expected the saved combination") }
+        XCTAssertEqual(restored.originalWindows, [leaf: original])
+        // A fresh catalog assigns a different UUID to the same system window after restart.
+        let rediscovered = originChoice(captureID: 11)
+        XCTAssertNotEqual(rediscovered.id, choice.id)
+        let requests = restored.restorationRequests(using: [rediscovered], on: [originDisplay()])
+        XCTAssertEqual(requests.map { $0.0.id }, [rediscovered.id])
+        XCTAssertEqual(requests.map { $0.1 }, [frame])
+    }
+
+    func testOriginsUseTheLiveFrameAndKeepEachWindowOnItsOriginalDisplay() throws {
+        let primary = originDisplay()
+        let secondary = originDisplay(id: 8, frame: CGRect(x: -1440, y: 200, width: 1440, height: 900))
+        let choice = originChoice(captureID: 11)
+        let liveFrame = CGRect(x: -1300, y: 120, width: 900, height: 650)
+        XCTAssertNotEqual(choice.window.frame, liveFrame)
+        let original = try XCTUnwrap(SavedCombinationWindowOrigin(choice: choice, frame: liveFrame,
+            displays: [primary, secondary]))
+        XCTAssertEqual(original.displayID, secondary.id)
+        XCTAssertEqual(original.frame(on: secondary), liveFrame)
+        let rearranged = originDisplay(id: 8, frame: CGRect(x: 1440, y: -300, width: 1440, height: 900), primaryTop: 1200)
+        XCTAssertEqual(original.frame(on: rearranged), liveFrame.offsetBy(dx: 2880, dy: 800))
+    }
+
+    func testUnpinSkipsClosedReopenedAndUncertainWindowsButRestoresOtherMembers() throws {
+        var combination = makeCombination()
+        let leaves = combination.root.leafIDs
+        let first = originChoice(captureID: 11)
+        let second = originChoice(captureID: 12)
+        let frame = CGRect(x: 120, y: 90, width: 800, height: 600)
+        combination.originalWindows = [
+            leaves[0]: try XCTUnwrap(SavedCombinationWindowOrigin(choice: first, frame: frame, displays: [originDisplay()])),
+            leaves[1]: try XCTUnwrap(SavedCombinationWindowOrigin(choice: second, frame: frame.offsetBy(dx: 30, dy: 40),
+                displays: [originDisplay()]))
+        ]
+        let wrongProcess = originChoice(captureID: 11, processID: 99)
+        let reopened = originChoice(captureID: 21)
+        let restartedProcess = originChoice(captureID: 11, launchDate: Date(timeIntervalSince1970: 200))
+        let uncertain = LayoutWindowChoice(window: first.window, processLaunchDate: nil)
+        for missing in [[], [wrongProcess], [reopened], [restartedProcess], [uncertain]] {
+            let requests = combination.restorationRequests(using: missing + [second], on: [originDisplay()])
+            XCTAssertEqual(requests.map { $0.0.id }, [second.id])
+            XCTAssertEqual(requests.map { $0.1 }, [frame.offsetBy(dx: 30, dy: 40)])
+        }
+    }
+
+    func testUnpinSkipsDisconnectedDisplaysWithoutMovingOtherWindowsIntoTheirPlace() throws {
+        var combination = makeCombination()
+        let leaves = combination.root.leafIDs
+        let primary = originDisplay()
+        let secondary = originDisplay(id: 8, frame: CGRect(x: -1440, y: 0, width: 1440, height: 900))
+        let first = originChoice(captureID: 11)
+        let second = originChoice(captureID: 12)
+        let frame = CGRect(x: 120, y: 90, width: 800, height: 600)
+        combination.originalWindows = [
+            leaves[0]: try XCTUnwrap(SavedCombinationWindowOrigin(choice: first, frame: frame, displays: [primary, secondary])),
+            leaves[1]: try XCTUnwrap(SavedCombinationWindowOrigin(choice: second, frame: frame.offsetBy(dx: -1440, dy: 0),
+                displays: [primary, secondary]))
+        ]
+        let requests = combination.restorationRequests(using: [first, second], on: [primary])
+        XCTAssertEqual(requests.map { $0.0.id }, [first.id])
+        XCTAssertEqual(requests.map { $0.1 }, [frame])
+        XCTAssertTrue(combination.restorationRequests(using: [first, second], on: []).isEmpty)
+    }
+
+    func testLegacyCombinationHasNoOriginsAndDoesNotAttemptRestoration() throws {
+        let combination = makeCombination()
+        let encoded = try JSONEncoder().encode(combination)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(json["originalWindows"])
+        let decoded = try JSONDecoder().decode(SavedPinnedCombination.self, from: encoded)
+        XCTAssertTrue(decoded.isValid)
+        XCTAssertNil(decoded.originalWindows)
+        XCTAssertTrue(decoded.restorationRequests(using: [originChoice(captureID: 11)], on: [originDisplay()]).isEmpty)
+    }
+
+    func testOriginCaptureRequiresReliableIdentityAndAReadablePositionOnAnExistingDisplay() {
+        let choice = originChoice(captureID: 11)
+        let frame = CGRect(x: 120, y: 90, width: 800, height: 600)
+        XCTAssertNil(SavedCombinationWindowOrigin(choice: LayoutWindowChoice(window: choice.window, processLaunchDate: nil),
+            frame: frame, displays: [originDisplay()]))
+        var unnumbered = choice.window
+        unnumbered.captureID = nil
+        XCTAssertNil(SavedCombinationWindowOrigin(choice: LayoutWindowChoice(window: unnumbered, processLaunchDate: choice.processLaunchDate),
+            frame: frame, displays: [originDisplay()]))
+        for invalid in [CGRect.zero, CGRect(x: 9000, y: 9000, width: 800, height: 600),
+                        CGRect(x: CGFloat.infinity, y: 90, width: 800, height: 600)] {
+            XCTAssertNil(SavedCombinationWindowOrigin(choice: choice, frame: invalid, displays: [originDisplay()]))
+        }
+        XCTAssertNil(SavedCombinationWindowOrigin(choice: choice, frame: frame, displays: []))
+    }
+
+    func testCombinationRemovalExplainsThatWindowPositionsWillBeRestored() throws {
+        var combination = makeCombination()
+        combination.originalWindows = [combination.root.leafIDs[0]: try XCTUnwrap(SavedCombinationWindowOrigin(
+            choice: originChoice(captureID: 11), frame: CGRect(x: 120, y: 90, width: 800, height: 600),
+            displays: [originDisplay()]))]
+        let settings = AppSettings(persistChanges: false)
+        let card = PinnedWindowCardView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        card.update(window: PinnedWindowEntry(combination: combination), thumbnail: nil,
+            settings: settings, highlighted: false, dragging: false)
+        let pin = try XCTUnwrap(card.subviews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "pinnedRetain-\(combination.id.uuidString)"
+        })
+        let open = try XCTUnwrap(card.subviews.compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "pinnedOpen-\(combination.id.uuidString)"
+        })
+        let expected = settings.text("移除组合，并尝试恢复窗口原来的位置和大小")
+        XCTAssertEqual(pin.toolTip, expected)
+        XCTAssertEqual(open.menu?.items.last?.toolTip, expected)
+    }
+
     func testRenamingPersistsWithoutChangingTheSavedWindowsOrLayout() throws {
         let suite = "com.mixbayes.tidest.tests.combinations.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -237,6 +364,20 @@ final class PinnedLayoutCombinationTests: XCTestCase {
         return SavedPinnedCombination(name: "Work", root: root,
             windows: [root.leafIDs[0]: savedWindow(), root.leafIDs[1]: savedWindow()],
             displayID: 7, width: 1200, height: 800)
+    }
+
+    private func originDisplay(id: UInt32 = 7, frame: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900),
+                               primaryTop: Double = 900) -> LayoutDisplay {
+        LayoutDisplay(id: id, name: "Display", frame: frame, visibleFrame: frame.insetBy(dx: 0, dy: 24),
+                      scale: 2, primaryTop: primaryTop)
+    }
+
+    private func originChoice(captureID: UInt32, processID: Int32 = 42,
+                              launchDate: Date = Date(timeIntervalSince1970: 100)) -> LayoutWindowChoice {
+        let window = WindowItem(element: AXUIElementCreateApplication(processID), processID: processID,
+            applicationName: "Example", icon: nil, title: "Document",
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600), minimized: false, captureID: captureID, stackOrder: 0)
+        return LayoutWindowChoice(window: window, processLaunchDate: launchDate)
     }
 
     private func savedWindow() -> SavedPinnedWindow {
