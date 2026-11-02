@@ -3,7 +3,7 @@ import AppKit
 /// One display's frozen image and its editing controls. All geometry is in
 /// screen-local points with AppKit's bottom-left origin; only export uses pixels.
 @MainActor
-final class ScreenshotEditorView: NSView, NSTextViewDelegate {
+final class ScreenshotEditorView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     private static let accent = NSColor(srgbRed: 0, green: 0.96, blue: 0.63, alpha: 1)
     var onCopy: ((CGImage) -> Void)?
     var onSave: ((CGImage) -> Void)?
@@ -24,7 +24,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     private var fontSize: CGFloat = 18
     private var mosaicBlockSize: CGFloat = 24
     private var selectedAnnotation: UUID?
-    private var tracking: NSTrackingArea?
+    private var trackingAreasForCursor: [NSTrackingArea] = []
     private var startPoint = CGPoint.zero
     private var originalSelection: CGRect?
     private var originalAnnotations: [ScreenshotAnnotation] = []
@@ -42,6 +42,11 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     private var undoButton: NSButton!
     private var redoButton: NSButton!
     private var dragHasCheckpoint = false
+    private let dimensionsBadge = NSView()
+    private let widthInput = NSTextField()
+    private let heightInput = NSTextField()
+    private let dimensionsError = NSTextField(labelWithString: "")
+    private var isEditingDimensions = false
 
     private enum Gesture {
         case selection, moveSelection, resize(Int, CGPoint), draw, moveAnnotation(Int)
@@ -58,6 +63,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
         super.init(frame: frame)
         setAccessibilityIdentifier("screenshotEditor")
         setAccessibilityLabel(settings.text("截图"))
+        buildDimensionsBadge()
         buildToolbar()
     }
 
@@ -74,14 +80,22 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseMoved, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        tracking = area
+        trackingAreasForCursor.forEach { removeTrackingArea($0) }
+        trackingAreasForCursor = [
+            NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self),
+            NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .cursorUpdate, .inVisibleRect], owner: self)
+        ]
+        trackingAreasForCursor.forEach { addTrackingArea($0) }
     }
 
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: tool == .select && document.selection != nil ? .arrow : .crosshair)
+    override func cursorUpdate(with event: NSEvent) { updateCursor(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseEntered(with event: NSEvent) { updateCursor(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if !widthInput.isEditable, hit === dimensionsBadge || hit.isDescendant(of: dimensionsBadge) { return self }
+        return hit
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -131,9 +145,6 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
             box.setLineDash([4, 3], count: 2, phase: 0)
             box.stroke()
         }
-        let pixels = ScreenshotGeometry.pixelRect(rect, canvasSize: bounds.size,
-                                                  imageSize: CGSize(width: document.image.width, height: document.image.height))
-        drawBadge("\(Int(pixels.width)) × \(Int(pixels.height))", near: rect)
     }
 
     private var visibleControlsBounds: CGRect {
@@ -174,6 +185,32 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
         }
     }
 
+    private func resizeHandle(at point: CGPoint) -> Int? {
+        guard let selection = document.selection else { return nil }
+        let visibleHandles = selectionHandleSegments(for: selection)
+        // Only the tip of each corner resizes diagonally. The longer painted
+        // arms belong to their respective horizontal or vertical edges.
+        let cornerReach = min(8, selection.width / 2, selection.height / 2)
+        for handle in [0, 2, 4, 6] {
+            let area = visibleHandles[handle].reduce(CGRect.null) { $0.union($1) }
+            guard !area.isNull else { continue }
+            let x = [0, 6].contains(handle) ? area.minX - 1 : area.maxX + 1
+            let y = [0, 2].contains(handle) ? area.minY - 1 : area.maxY + 1
+            if CGRect(x: x - cornerReach, y: y - cornerReach,
+                      width: cornerReach * 2, height: cornerReach * 2).contains(point) { return handle }
+        }
+        for handle in [1, 3, 5, 7] {
+            if visibleHandles[handle].contains(where: { $0.insetBy(dx: -4, dy: -4).contains(point) }) { return handle }
+        }
+        let edges: [(Int, CGRect)] = [
+            (1, CGRect(x: selection.minX, y: selection.minY - 4, width: selection.width, height: 8)),
+            (3, CGRect(x: selection.maxX - 4, y: selection.minY, width: 8, height: selection.height)),
+            (5, CGRect(x: selection.minX, y: selection.maxY - 4, width: selection.width, height: 8)),
+            (7, CGRect(x: selection.minX - 4, y: selection.minY, width: 8, height: selection.height))
+        ]
+        return edges.first { $0.1.contains(point) }?.0
+    }
+
     private func drawHint(_ text: String) {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.white]
         let size = (text as NSString).size(withAttributes: attributes)
@@ -181,24 +218,172 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
         (text as NSString).draw(at: origin, withAttributes: attributes)
     }
 
-    private func drawBadge(_ text: String, near rect: CGRect) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white]
-        let size = (text as NSString).size(withAttributes: attributes)
+    private func badgeFrame(size: CGSize, near rect: CGRect) -> CGRect {
         let visible = visibleControlsBounds
-        let x = min(max(visible.minX + 6, rect.minX), max(visible.minX + 6, visible.maxX - size.width - 16))
+        let x = min(max(visible.minX + 6, rect.minX), max(visible.minX + 6, visible.maxX - size.width - 4))
         // Keep a label placed inside the crop below the top handle's filled arm.
-        let y = rect.maxY + 6 + size.height + 8 < visible.maxY ? rect.maxY + 6 : max(visible.minY + 6, rect.maxY - size.height - 16)
-        let box = CGRect(x: x, y: y, width: size.width + 12, height: size.height + 8)
-        NSColor.black.withAlphaComponent(0.75).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
-        (text as NSString).draw(at: CGPoint(x: box.minX + 6, y: box.minY + 4), withAttributes: attributes)
+        let y = rect.maxY + 6 + size.height < visible.maxY ? rect.maxY + 6 : max(visible.minY + 6, rect.maxY - size.height - 8)
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+
+    private func buildDimensionsBadge() {
+        dimensionsBadge.wantsLayer = true
+        dimensionsBadge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
+        dimensionsBadge.layer?.cornerRadius = 4
+        dimensionsBadge.layer?.borderWidth = 1
+        dimensionsBadge.appearance = NSAppearance(named: .darkAqua)
+        dimensionsBadge.setAccessibilityIdentifier("screenshotDimensions")
+        dimensionsBadge.isHidden = true
+        for (field, key, identifier) in [(widthInput, "宽度（像素）", "screenshotWidth"),
+                                       (heightInput, "高度（像素）", "screenshotHeight")] {
+            field.cell = ScreenshotDimensionCell(textCell: "")
+            field.isBezeled = false
+            field.drawsBackground = true
+            field.backgroundColor = NSColor.white.withAlphaComponent(0.08)
+            field.textColor = .white
+            field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            field.alignment = .center
+            field.focusRingType = .none
+            field.cell?.usesSingleLineMode = true
+            field.isEditable = false
+            field.isSelectable = false
+            field.delegate = self
+            field.setAccessibilityIdentifier(identifier)
+            field.setAccessibilityLabel(settings.text(key))
+            field.toolTip = settings.text("输入尺寸，按 Enter 应用")
+            field.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([field.widthAnchor.constraint(equalToConstant: 52),
+                                         field.heightAnchor.constraint(equalToConstant: 20)])
+        }
+        let labels = ["×", "px"].map { text in
+            let label = NSTextField(labelWithString: text)
+            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            label.textColor = .white
+            label.alignment = .center
+            return label
+        }
+        let row = NSStackView(views: [widthInput, labels[0], heightInput, labels[1]])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 4
+        dimensionsBadge.frame.size = CGSize(width: ceil(row.fittingSize.width) + 12, height: 28)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        dimensionsBadge.addSubview(row)
+        NSLayoutConstraint.activate([row.centerXAnchor.constraint(equalTo: dimensionsBadge.centerXAnchor),
+                                     row.centerYAnchor.constraint(equalTo: dimensionsBadge.centerYAnchor)])
+        widthInput.nextKeyView = heightInput
+        heightInput.nextKeyView = widthInput
+        addSubview(dimensionsBadge)
+        dimensionsError.font = .systemFont(ofSize: 11)
+        dimensionsError.textColor = .systemOrange
+        dimensionsError.drawsBackground = true
+        dimensionsError.backgroundColor = NSColor.black.withAlphaComponent(0.9)
+        dimensionsError.setAccessibilityIdentifier("screenshotDimensionsError")
+        dimensionsError.isHidden = true
+        addSubview(dimensionsError)
+    }
+
+    private func updateDimensionsBadge() {
+        let rect = document.selection ?? hoverRect
+        dimensionsBadge.isHidden = rect == nil
+        let editable = document.selection != nil && gesture == nil
+        for field in [widthInput, heightInput] {
+            field.isEditable = editable
+            field.isSelectable = editable
+        }
+        guard let rect else {
+            dimensionsError.isHidden = true
+            return
+        }
+        if !isEditingDimensions {
+            let pixels = ScreenshotGeometry.pixelRect(rect, canvasSize: bounds.size,
+                imageSize: CGSize(width: document.image.width, height: document.image.height))
+            widthInput.stringValue = String(Int(pixels.width))
+            heightInput.stringValue = String(Int(pixels.height))
+        }
+        dimensionsBadge.frame = badgeFrame(size: dimensionsBadge.frame.size, near: rect)
+        dimensionsBadge.layer?.borderColor = (isEditingDimensions ? Self.accent : NSColor.white.withAlphaComponent(0.15)).cgColor
+        if !dimensionsError.isHidden {
+            dimensionsError.sizeToFit()
+            let visible = visibleControlsBounds.insetBy(dx: 6, dy: 6)
+            let size = dimensionsError.frame.size
+            dimensionsError.frame.origin = CGPoint(x: min(dimensionsBadge.frame.minX, visible.maxX - size.width),
+                y: max(visible.minY, dimensionsBadge.frame.minY - size.height - 4))
+        }
+    }
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === widthInput || field === heightInput else { return }
+        isEditingDimensions = true
+        dimensionsError.isHidden = true
+        finishText(commit: true)
+        updateDimensionsBadge()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        dimensionsError.isHidden = true
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        // Let AppKit finish moving focus before deciding whether the user
+        // switched between width and height or left the size inputs entirely.
+        Task { @MainActor [weak self] in
+            guard let self, isEditingDimensions,
+                  widthInput.currentEditor() == nil, heightInput.currentEditor() == nil else { return }
+            finishDimensions(commit: true)
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            finishDimensions(commit: true, keepEditingOnError: true)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            finishDimensions(commit: false)
+            return true
+        }
+        return false
+    }
+
+    private func finishDimensions(commit: Bool, keepEditingOnError: Bool = false) {
+        guard isEditingDimensions else { return }
+        var message: String?
+        if commit {
+            let width = Int(widthInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            let height = Int(heightInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            if let width, let height, width > 0, height > 0 {
+                if !document.resizeSelection(toPixelSize: CGSize(width: width, height: height)) {
+                    message = settings.text("最大尺寸为 %@ × %@ 像素", String(document.image.width), String(document.image.height))
+                }
+            } else {
+                message = settings.text("请输入大于 0 的整数")
+            }
+        }
+        dimensionsError.stringValue = message ?? ""
+        dimensionsError.isHidden = message == nil
+        if message == nil || !keepEditingOnError {
+            isEditingDimensions = false
+            if widthInput.currentEditor() != nil || heightInput.currentEditor() != nil { window?.makeFirstResponder(self) }
+        }
+        refresh()
     }
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         updateWindowHighlight(at: point)
-        if document.selection != nil && tool == .select { NSCursor.arrow.set() }
-        else { NSCursor.crosshair.set() }
+        updateCursor(at: point)
+    }
+
+    private func updateCursor(at point: CGPoint) {
+        if let input = textInput, input.frame.contains(point) { NSCursor.iBeam.set() }
+        else if !dimensionsBadge.isHidden, widthInput.isEditable,
+                [widthInput, heightInput].contains(where: { $0.convert($0.bounds, to: self).contains(point) }) { NSCursor.iBeam.set() }
+        else if [toolbar, optionsToolbar].contains(where: { !$0.isHidden && $0.frame.contains(point) }) { NSCursor.arrow.set() }
+        else if case .resize(let handle, _) = gesture { ScreenshotResizeCursor.handles[handle].set() }
+        else if gesture == nil, let handle = resizeHandle(at: point) { ScreenshotResizeCursor.handles[handle].set() }
+        else if case .selection = gesture { NSCursor.crosshair.set() }
+        else { (document.selection != nil && tool == .select ? NSCursor.arrow : .crosshair).set() }
     }
 
     // Also called before the overlay's first paint, so entering screenshot
@@ -206,6 +391,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     func updateWindowHighlight(at point: CGPoint) {
         guard document.selection == nil else { return }
         hoverRect = windowRects.first(where: { $0.contains(point) })
+        updateDimensionsBadge()
         needsDisplay = true
     }
 
@@ -221,16 +407,16 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
             onSelectionStarted?()
             gesture = .selection
             hoverRect = windowRects.first(where: { $0.contains(point) })
+            updateDimensionsBadge()
             return
         }
         guard let selection = document.selection else { return }
-        let visibleHandles = selectionHandleSegments(for: selection)
-        if let handle = visibleHandles.firstIndex(where: { segments in
-            segments.contains(where: { $0.insetBy(dx: -4, dy: -4).contains(point) })
-        }) {
+        if let handle = resizeHandle(at: point) {
             let originalHandle = ScreenshotGeometry.handles(for: selection)[handle]
             let offset = CGPoint(x: originalHandle.x - point.x, y: originalHandle.y - point.y)
             gesture = .resize(handle, offset)
+            updateDimensionsBadge()
+            updateCursor(at: point)
             return
         }
         guard selection.contains(point) else {
@@ -239,6 +425,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
             gesture = .selection
             hoverRect = windowRects.first(where: { $0.contains(point) })
             toolbar.isHidden = true
+            updateDimensionsBadge()
             return
         }
         if tool == .select {
@@ -266,6 +453,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
             gesture = .draw
         }
         refresh()
+        updateCursor(at: point)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -306,6 +494,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
             document.annotations[index] = annotation
         }
         refresh()
+        updateCursor(at: point)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -364,7 +553,8 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if textInput != nil { finishText(commit: false) }
+        if isEditingDimensions { finishDimensions(commit: false) }
+        else if textInput != nil { finishText(commit: false) }
         else { onCancel?() }
     }
 
@@ -437,6 +627,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     private func commitText() {
+        finishDimensions(commit: true)
         finishText(commit: true)
     }
 
@@ -444,7 +635,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
         guard let input = textInput else { return }
         let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
         textInput = nil
-        window?.makeFirstResponder(self)
+        if window?.firstResponder === input { window?.makeFirstResponder(self) }
         input.removeFromSuperview()
         if commit && !text.isEmpty {
             document.checkpoint()
@@ -665,6 +856,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     private func refresh() {
+        updateDimensionsBadge()
         let hidden = document.selection == nil || gesture != nil
         toolbar.isHidden = hidden
         rebuildOptions(for: optionsTool)
@@ -681,7 +873,9 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
                 let optionsX = max(visible.minX + 12, min(center - optionsWidth / 2, visible.maxX - optionsWidth - 12))
                 optionsToolbar.frame = CGRect(x: optionsX, y: toolbar.frame.maxY + 6, width: optionsWidth, height: optionsSize.height)
             }
-            setAccessibilityValue("\(Int(selection.width)) × \(Int(selection.height))")
+            let pixels = ScreenshotGeometry.pixelRect(selection, canvasSize: bounds.size,
+                imageSize: CGSize(width: document.image.width, height: document.image.height))
+            setAccessibilityValue("\(Int(pixels.width)) × \(Int(pixels.height))")
         }
         for (item, button) in toolButtons { highlight(button, selected: item == tool, imageSymbol: true) }
         let palette: [NSColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .white, .black]
@@ -716,6 +910,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     @objc private func chooseColor(_ sender: NSButton) {
+        finishDimensions(commit: true)
         let palette: [NSColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .white, .black]
         guard palette.indices.contains(sender.tag) else { return }
         color = palette[sender.tag]
@@ -725,6 +920,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     @objc private func chooseOption(_ sender: NSButton) {
+        finishDimensions(commit: true)
         switch optionsTool {
         case .text:
             fontSize = [CGFloat(18), 24, 32][sender.tag]
@@ -792,6 +988,29 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate {
     }
 
     @objc private func cancel() { onCancel?() }
+}
+
+/// Keep the resting text and AppKit's shared field editor on the same center line.
+private final class ScreenshotDimensionCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        var result = super.drawingRect(forBounds: rect)
+        let height = min(result.height, cellSize(forBounds: rect).height)
+        result.origin.y += (result.height - height) / 2
+        result.size.height = height
+        return result
+    }
+
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText,
+                         delegate: Any?, start selStart: Int, length selLength: Int) {
+        super.select(withFrame: drawingRect(forBounds: rect), in: controlView, editor: textObj,
+                     delegate: delegate, start: selStart, length: selLength)
+    }
+
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText,
+                       delegate: Any?, event: NSEvent?) {
+        super.edit(withFrame: drawingRect(forBounds: rect), in: controlView, editor: textObj,
+                   delegate: delegate, event: event)
+    }
 }
 
 final class ScreenshotToolbarButton: NSButton {

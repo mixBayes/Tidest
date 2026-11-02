@@ -411,3 +411,10 @@
 "粗" = "Thick";
 "线条粗细" = "Line width";
 "Enter 完成 · Esc 取消" = "Enter to finish · Esc to cancel";
+
+/* Screenshot dimensions */
+"宽度（像素）" = "Width (pixels)";
+"高度（像素）" = "Height (pixels)";
+"输入尺寸，按 Enter 应用" = "Enter a size, then press Enter to apply";
+"最大尺寸为 %@ × %@ 像素" = "Maximum size: %@ × %@ pixels";
+"请输入大于 0 的整数" = "Enter whole numbers greater than 0";

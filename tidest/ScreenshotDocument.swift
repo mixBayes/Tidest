@@ -123,7 +123,15 @@ enum ScreenshotGeometry {
     static func pixelRect(_ rect: CGRect, canvasSize: CGSize, imageSize: CGSize) -> CGRect {
         guard canvasSize.width > 0, canvasSize.height > 0 else { return .zero }
         let sx = imageSize.width / canvasSize.width, sy = imageSize.height / canvasSize.height
-        let result = CGRect(x: rect.minX * sx, y: rect.minY * sy, width: rect.width * sx, height: rect.height * sy).integral
+        // Pixel-aligned input can acquire a fraction of an ULP when converted
+        // to points and back. Do not turn that rounding error into an extra pixel.
+        func aligned(_ value: CGFloat) -> CGFloat {
+            let integer = value.rounded()
+            return abs(value - integer) <= max(1, abs(value)) * CGFloat.ulpOfOne * 8 ? integer : value
+        }
+        let minX = aligned(rect.minX * sx), minY = aligned(rect.minY * sy)
+        let maxX = aligned(rect.maxX * sx), maxY = aligned(rect.maxY * sy)
+        let result = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).integral
         return result.intersection(CGRect(origin: .zero, size: imageSize))
     }
 }
@@ -167,8 +175,28 @@ final class ScreenshotDocument {
         (selection, annotations) = state
     }
 
+    @discardableResult
+    func resizeSelection(toPixelSize size: CGSize) -> Bool {
+        guard let selection, canvasSize.width > 0, canvasSize.height > 0,
+              size.width.isFinite, size.height.isFinite,
+              size.width >= 1, size.height >= 1,
+              size.width.rounded() == size.width, size.height.rounded() == size.height,
+              size.width <= CGFloat(image.width), size.height <= CGFloat(image.height) else { return false }
+        let imageSize = CGSize(width: image.width, height: image.height)
+        let pixels = ScreenshotGeometry.pixelRect(selection, canvasSize: canvasSize, imageSize: imageSize)
+        if pixels.size == size { return true }
+        // Keep the top-left corner; move only as far as necessary to fit on screen.
+        let x = min(pixels.minX, imageSize.width - size.width)
+        let y = max(0, pixels.maxY - size.height)
+        let sx = imageSize.width / canvasSize.width, sy = imageSize.height / canvasSize.height
+        let resized = CGRect(x: x / sx, y: y / sy, width: size.width / sx, height: size.height / sy)
+        checkpoint()
+        self.selection = resized
+        return true
+    }
+
     func render() -> CGImage? {
-        guard let selection, selection.width >= 1, selection.height >= 1 else { return nil }
+        guard let selection, selection.width > 0, selection.height > 0 else { return nil }
         let imageSize = CGSize(width: image.width, height: image.height)
         let pixels = ScreenshotGeometry.pixelRect(selection, canvasSize: canvasSize, imageSize: imageSize)
         guard !pixels.isNull, pixels.width > 0, pixels.height > 0,

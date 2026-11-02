@@ -36,7 +36,7 @@ final class ScreenshotPinWindow: NSPanel, NSWindowDelegate {
         titlebarSeparatorStyle = .none
         setAccessibilityIdentifier("screenshotPinnedImage")
         setAccessibilityLabel("Tidest · \(settings.text("悬浮"))")
-        let root = NSView(frame: CGRect(origin: .zero, size: size))
+        let root = ScreenshotPinContentView(frame: CGRect(origin: .zero, size: size))
         contentView = root
         header.frame = CGRect(x: 0, y: root.bounds.height - 44, width: root.bounds.width, height: 44)
         header.autoresizingMask = [.width, .minYMargin]
@@ -243,4 +243,63 @@ final class ScreenshotPinWindow: NSPanel, NSWindowDelegate {
         onClose?()
     }
     override var canBecomeKey: Bool { true }
+}
+
+/// Adds cursor hints without intercepting AppKit's window resizing or the header buttons.
+private final class ScreenshotPinContentView: NSView {
+    private var resizeTrackingAreas: [NSTrackingArea] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
+    }
+
+    private var resizeRegions: [(rect: NSRect, cursor: NSCursor)] {
+        // Stay in the narrow border where native window resizing works.
+        // Corners extend along the edges, not into the image or controls.
+        let edge: CGFloat = 4
+        let corner: CGFloat = 16
+        let x = bounds.minX, y = bounds.minY, w = bounds.width, h = bounds.height
+        let cursors = [7, 3, 1, 5, 0, 2, 6, 4].map { ScreenshotResizeCursor.handles[$0] }
+        return [
+            (NSRect(x: x, y: y + corner, width: edge, height: h - corner * 2), cursors[0]),
+            (NSRect(x: x + w - edge, y: y + corner, width: edge, height: h - corner * 2), cursors[1]),
+            (NSRect(x: x + corner, y: y, width: w - corner * 2, height: edge), cursors[2]),
+            (NSRect(x: x + corner, y: y + h - edge, width: w - corner * 2, height: edge), cursors[3]),
+            (NSRect(x: x, y: y, width: corner, height: edge), cursors[4]),
+            (NSRect(x: x, y: y + edge, width: edge, height: corner - edge), cursors[4]),
+            (NSRect(x: x + w - corner, y: y, width: corner, height: edge), cursors[5]),
+            (NSRect(x: x + w - edge, y: y + edge, width: edge, height: corner - edge), cursors[5]),
+            (NSRect(x: x, y: y + h - edge, width: corner, height: edge), cursors[6]),
+            (NSRect(x: x, y: y + h - corner, width: edge, height: corner - edge), cursors[6]),
+            (NSRect(x: x + w - corner, y: y + h - edge, width: corner, height: edge), cursors[7]),
+            (NSRect(x: x + w - edge, y: y + h - corner, width: edge, height: corner - edge), cursors[7])
+        ]
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for region in resizeRegions { addCursorRect(region.rect, cursor: region.cursor) }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        resizeTrackingAreas.forEach { removeTrackingArea($0) }
+        // Cursor rectangles alone only update in the active window. Keep
+        // hints available while the user compares this image with another app.
+        resizeTrackingAreas = resizeRegions.map {
+            NSTrackingArea(rect: $0.rect, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
+                           owner: self, userInfo: nil)
+        }
+        resizeTrackingAreas.forEach { addTrackingArea($0) }
+    }
+
+    private func updateResizeCursor(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        (resizeRegions.first { $0.rect.contains(point) }?.cursor ?? .arrow).set()
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateResizeCursor(with: event) }
+    override func mouseMoved(with event: NSEvent) { updateResizeCursor(with: event) }
+    override func mouseExited(with event: NSEvent) { updateResizeCursor(with: event) }
 }

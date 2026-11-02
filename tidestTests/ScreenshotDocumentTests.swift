@@ -40,6 +40,63 @@ final class ScreenshotDocumentTests: XCTestCase {
         XCTAssertEqual(rect, CGRect(x: 2, y: 4, width: 21, height: 11))
     }
 
+    func testTypedPixelSizeKeepsTopLeftAndCanUndoWithoutChangingAnnotations() throws {
+        let document = ScreenshotDocument(image: try makeImage(), canvasSize: CGSize(width: 100, height: 80))
+        let original = CGRect(x: 10.25, y: 20.25, width: 20.5, height: 15.5)
+        document.selection = original
+        let annotation = ScreenshotAnnotation(tool: .arrow, points: [CGPoint(x: 12, y: 25), CGPoint(x: 20, y: 30)], color: .red, width: 3)
+        document.annotations = [annotation]
+        XCTAssertTrue(document.resizeSelection(toPixelSize: CGSize(width: 31, height: 25)))
+        let pixels = ScreenshotGeometry.pixelRect(try XCTUnwrap(document.selection), canvasSize: document.canvasSize,
+            imageSize: CGSize(width: document.image.width, height: document.image.height))
+        XCTAssertEqual(pixels, CGRect(x: 20, y: 47, width: 31, height: 25))
+        let output = try XCTUnwrap(document.render())
+        XCTAssertEqual(output.width, 31)
+        XCTAssertEqual(output.height, 25)
+        XCTAssertEqual(document.annotations.first?.points, annotation.points)
+        document.undo()
+        XCTAssertEqual(document.selection, original)
+        XCTAssertEqual(document.annotations.first?.id, annotation.id)
+        document.redo()
+        XCTAssertEqual(document.render()?.width, 31)
+        XCTAssertEqual(document.render()?.height, 25)
+    }
+
+    func testTypedPixelSizeMovesOnlyAsNeededToFitAndSupportsOnePixel() throws {
+        let document = ScreenshotDocument(image: try makeImage(), canvasSize: CGSize(width: 100, height: 80))
+        document.selection = CGRect(x: 90, y: 5, width: 10, height: 10)
+        XCTAssertTrue(document.resizeSelection(toPixelSize: CGSize(width: 151, height: 121)))
+        XCTAssertEqual(document.selection, CGRect(x: 24.5, y: 0, width: 75.5, height: 60.5))
+        XCTAssertTrue(document.resizeSelection(toPixelSize: CGSize(width: 1, height: 1)))
+        XCTAssertEqual(document.render()?.width, 1)
+        XCTAssertEqual(document.render()?.height, 1)
+    }
+
+    func testTypedPixelSizeStaysExactAfterFractionalScaleConversion() throws {
+        let document = ScreenshotDocument(image: try makeImage(), canvasSize: CGSize(width: 137, height: 91))
+        document.selection = CGRect(x: 12.3, y: 5.2, width: 70, height: 60)
+        for size in [CGSize(width: 101, height: 59), CGSize(width: 199, height: 159), CGSize(width: 1, height: 1)] {
+            XCTAssertTrue(document.resizeSelection(toPixelSize: size))
+            let output = try XCTUnwrap(document.render())
+            XCTAssertEqual(output.width, Int(size.width))
+            XCTAssertEqual(output.height, Int(size.height))
+        }
+    }
+
+    func testInvalidTypedPixelSizesLeaveSelectionAndUndoHistoryAlone() throws {
+        let document = ScreenshotDocument(image: try makeImage(), canvasSize: CGSize(width: 100, height: 80))
+        let original = CGRect(x: 10, y: 20, width: 30, height: 40)
+        document.selection = original
+        for size in [CGSize(width: 0, height: 20), CGSize(width: 20, height: -1), CGSize(width: 201, height: 20),
+                     CGSize(width: 20, height: 161), CGSize(width: 20.5, height: 20), CGSize(width: CGFloat.nan, height: 20)] {
+            XCTAssertFalse(document.resizeSelection(toPixelSize: size))
+            XCTAssertEqual(document.selection, original)
+            XCTAssertFalse(document.canUndo)
+        }
+        XCTAssertTrue(document.resizeSelection(toPixelSize: CGSize(width: 60, height: 80)))
+        XCTAssertFalse(document.canUndo, "Re-entering the current size must not create an undo step")
+    }
+
     func testUndoRedoRestoresSelectionAndAnnotationsAsOneEdit() throws {
         let document = ScreenshotDocument(image: try makeImage(), canvasSize: CGSize(width: 100, height: 80))
         document.checkpoint()

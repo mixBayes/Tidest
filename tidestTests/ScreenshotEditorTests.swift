@@ -4,6 +4,157 @@ import XCTest
 
 @MainActor
 final class ScreenshotEditorTests: XCTestCase {
+    func testDimensionsKeepOneCenteredControlFromHoverThroughDraggingAndEditing() throws {
+        let (window, editor) = try makeEditor(windowRect: CGRect(x: 100, y: 150, width: 700, height: 400))
+        defer { window.close() }
+        editor.updateWindowHighlight(at: CGPoint(x: 400, y: 300))
+        let badge = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotDimensions" })
+        let width = try XCTUnwrap(descendants(badge).first { $0.accessibilityIdentifier() == "screenshotWidth" } as? NSTextField)
+        let height = try XCTUnwrap(descendants(badge).first { $0.accessibilityIdentifier() == "screenshotHeight" } as? NSTextField)
+        let badgeSize = badge.frame.size
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertFalse(width.isEditable)
+        XCTAssertEqual(width.stringValue, "700")
+        XCTAssertEqual(height.stringValue, "400")
+        editor.layoutSubtreeIfNeeded()
+        let inputPoint = width.convert(CGPoint(x: 20, y: 10), to: editor)
+        XCTAssertTrue(editor.hitTest(inputPoint) === editor, "The preview badge must let selection clicks reach the screenshot")
+        let start = CGPoint(x: 150, y: 200), end = CGPoint(x: 650, y: 450)
+        editor.mouseDown(with: try event(.leftMouseDown, at: start, in: window))
+        editor.mouseDragged(with: try event(.leftMouseDragged, at: end, in: window))
+        XCTAssertTrue(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotDimensions" } === badge)
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertEqual(badge.frame.size, badgeSize)
+        XCTAssertEqual(width.stringValue, "500")
+        XCTAssertEqual(height.stringValue, "250")
+        XCTAssertFalse(width.isEditable)
+        editor.mouseUp(with: try event(.leftMouseUp, at: end, in: window))
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertEqual(badge.frame.size, badgeSize)
+        XCTAssertTrue(width.isEditable)
+        editor.layoutSubtreeIfNeeded()
+        for field in [width, height] {
+            XCTAssertEqual(field.alignment, .center)
+            XCTAssertEqual(field.convert(field.bounds, to: badge).midY, badge.bounds.midY, accuracy: 0.5)
+            let textRect = try XCTUnwrap(field.cell).drawingRect(forBounds: field.bounds)
+            XCTAssertEqual(textRect.midY, field.bounds.midY, accuracy: 0.5)
+        }
+    }
+
+    func testSelectionCursorsAndActualDraggingAgreeAtCornersAndAlongWholeEdges() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let selection = CGRect(x: 100, y: 150, width: 700, height: 400)
+        let handles = ScreenshotGeometry.handles(for: selection)
+        let cases = handles.enumerated().map { ($0.offset, $0.element) } + [
+            (1, CGPoint(x: 300, y: 150)), (3, CGPoint(x: 800, y: 250)),
+            (5, CGPoint(x: 650, y: 550)), (7, CGPoint(x: 100, y: 250)),
+            (0, CGPoint(x: 106, y: 156)), (2, CGPoint(x: 794, y: 156)),
+            (4, CGPoint(x: 794, y: 544)), (6, CGPoint(x: 106, y: 544)),
+            (1, CGPoint(x: 110, y: 151)), (7, CGPoint(x: 101, y: 160)),
+            (1, CGPoint(x: 790, y: 151)), (3, CGPoint(x: 799, y: 160)),
+            (5, CGPoint(x: 790, y: 549)), (3, CGPoint(x: 799, y: 540)),
+            (5, CGPoint(x: 110, y: 549)), (7, CGPoint(x: 101, y: 540))
+        ]
+        let expected = [CGRect(x: 120, y: 165, width: 680, height: 385),
+            CGRect(x: 100, y: 165, width: 700, height: 385), CGRect(x: 100, y: 165, width: 720, height: 385),
+            CGRect(x: 100, y: 150, width: 720, height: 400), CGRect(x: 100, y: 150, width: 720, height: 415),
+            CGRect(x: 100, y: 150, width: 700, height: 415), CGRect(x: 120, y: 150, width: 680, height: 415),
+            CGRect(x: 120, y: 150, width: 680, height: 400)]
+        for (handle, point) in cases {
+            editor.document.selection = selection
+            let move = try event(.mouseMoved, at: point, in: window)
+            editor.mouseMoved(with: move)
+            XCTAssertTrue(NSCursor.current === ScreenshotResizeCursor.handles[handle])
+            editor.cursorUpdate(with: move)
+            XCTAssertTrue(NSCursor.current === ScreenshotResizeCursor.handles[handle], "A system cursor update must preserve the resize hint")
+            let end = CGPoint(x: point.x + 20, y: point.y + 15)
+            editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+            editor.mouseDragged(with: try event(.leftMouseDragged, at: end, in: window))
+            editor.mouseUp(with: try event(.leftMouseUp, at: end, in: window))
+            XCTAssertEqual(editor.selectedRect, expected[handle])
+        }
+        editor.mouseMoved(with: try event(.mouseMoved, at: CGPoint(x: 400, y: 350), in: window))
+        XCTAssertTrue(NSCursor.current === NSCursor.arrow)
+    }
+
+    func testTypedDimensionsApplyWithEnterWithoutCopyingAndExportAtThatSize() throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let point = CGPoint(x: 500, y: 350)
+        editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+        editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window))
+        let width = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotWidth" } as? NSTextField)
+        let height = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotHeight" } as? NSTextField)
+        var output: CGImage?
+        editor.onCopy = { output = $0 }
+        width.selectText(nil)
+        let input = try XCTUnwrap(width.currentEditor() as? NSTextView)
+        input.selectAll(nil)
+        input.insertText("321", replacementRange: input.selectedRange())
+        height.stringValue = "123"
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertNil(output, "Enter in a size input must apply the size instead of completing the screenshot")
+        XCTAssertEqual(editor.selectedRect?.size, CGSize(width: 321, height: 123))
+        XCTAssertEqual(window.firstResponder as? ScreenshotEditorView, editor)
+        let copy = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotCopy" } as? NSButton)
+        copy.performClick(nil)
+        XCTAssertEqual(output?.width, 321)
+        XCTAssertEqual(output?.height, 123)
+    }
+
+    func testDimensionDraftSurvivesSwitchingFieldsAndEscapeDiscardsIt() async throws {
+        let (window, editor) = try makeEditor()
+        defer { window.close() }
+        let point = CGPoint(x: 500, y: 350)
+        editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+        editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window))
+        let original = editor.selectedRect
+        let width = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotWidth" } as? NSTextField)
+        let height = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotHeight" } as? NSTextField)
+        width.selectText(nil)
+        let widthEditor = try XCTUnwrap(width.currentEditor() as? NSTextView)
+        widthEditor.selectAll(nil)
+        widthEditor.insertText("321", replacementRange: widthEditor.selectedRange())
+        widthEditor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        await Task.yield()
+        XCTAssertEqual(width.stringValue, "321")
+        XCTAssertEqual(editor.selectedRect, original, "Switching fields must keep both values as one uncommitted edit")
+        let heightEditor = try XCTUnwrap(height.currentEditor() as? NSTextView)
+        heightEditor.selectAll(nil)
+        heightEditor.insertText("123", replacementRange: heightEditor.selectedRange())
+        heightEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(editor.selectedRect, original)
+        XCTAssertEqual(width.stringValue, "1000")
+        XCTAssertEqual(height.stringValue, "700")
+        XCTAssertNotNil(editor.window, "Escape in a size input must keep the screenshot open")
+    }
+
+    func testInvalidDimensionsShowInlineFeedbackAndLeaveScreenshotUsable() throws {
+        for language in AppLanguage.allCases {
+            let (window, editor) = try makeEditor(language: language)
+            defer { window.close() }
+            let point = CGPoint(x: 500, y: 350)
+            editor.mouseDown(with: try event(.leftMouseDown, at: point, in: window))
+            editor.mouseUp(with: try event(.leftMouseUp, at: point, in: window))
+            let original = editor.selectedRect
+            let width = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotWidth" } as? NSTextField)
+            let error = try XCTUnwrap(descendants(editor).first { $0.accessibilityIdentifier() == "screenshotDimensionsError" } as? NSTextField)
+            for invalid in ["0", "-3", "12.5", "9999999999999999999999999999", "1001"] {
+                width.selectText(nil)
+                let input = try XCTUnwrap(width.currentEditor() as? NSTextView)
+                input.selectAll(nil)
+                input.insertText(invalid, replacementRange: input.selectedRange())
+                _ = editor.control(width, textView: input, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+                XCTAssertEqual(editor.selectedRect, original)
+                XCTAssertFalse(error.isHidden)
+                XCTAssertTrue(editor.bounds.contains(error.frame), "Inline errors must remain readable in every language")
+                _ = editor.control(width, textView: input, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+                XCTAssertTrue(error.isHidden)
+            }
+        }
+    }
+
     func testFullDisplayControlsStayVisibleWithoutCroppingTheImage() throws {
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
         let insets = NSEdgeInsets(top: 32, left: 0, bottom: 0, right: 0)
@@ -90,7 +241,7 @@ final class ScreenshotEditorTests: XCTestCase {
             let color = try pixel(at: point, in: editor)
             XCTAssertGreaterThan(color.greenComponent, color.redComponent + 0.3, "Outline must touch the actual window at \(point)")
         }
-        for point in [CGPoint(x: 100, y: 4), CGPoint(x: 100, y: 664), CGPoint(x: 4, y: 100), CGPoint(x: 996, y: 100)] {
+        for point in [CGPoint(x: 220, y: 4), CGPoint(x: 220, y: 664), CGPoint(x: 4, y: 100), CGPoint(x: 996, y: 100)] {
             XCTAssertLessThan(try pixel(at: point, in: editor).greenComponent, 0.05, "The former inset outline must be absent")
         }
     }
@@ -99,8 +250,8 @@ final class ScreenshotEditorTests: XCTestCase {
         let (window, editor) = try makeEditor(safeAreaInsets: .init(top: 32, left: 0, bottom: 0, right: 0))
         defer { window.close() }
         editor.document.selection = editor.bounds
-        let start = CGPoint(x: 991, y: 697)
-        let end = CGPoint(x: 911, y: 647)
+        let start = CGPoint(x: 997, y: 697)
+        let end = CGPoint(x: 917, y: 647)
         editor.mouseDown(with: try event(.leftMouseDown, at: start, in: window))
         editor.mouseDragged(with: try event(.leftMouseDragged, at: end, in: window))
         editor.mouseUp(with: try event(.leftMouseUp, at: end, in: window))
