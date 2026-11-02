@@ -194,7 +194,6 @@ final class MultiWindowLayoutPreviewTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "tidest.preview.tests.\(UUID().uuidString)"))
         let settings = AppSettings(defaults: defaults, persistChanges: false)
         return MultiWindowLayoutController(settings: settings,
-            statistics: UsageStatisticsStore(defaults: defaults, persistChanges: false),
             captureThumbnail: { await probe.capture($0) })
     }
 

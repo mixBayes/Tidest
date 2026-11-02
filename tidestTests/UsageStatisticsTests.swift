@@ -1,9 +1,67 @@
 import AppKit
+import Carbon
 import XCTest
 @testable import tidest
 
 @MainActor
 final class UsageStatisticsTests: XCTestCase {
+    func testShortcutCountsBeforeActionEvenWhenActionDoesNothing() {
+        let store = UsageStatisticsStore(persistChanges: false)
+        let shortcut = GlobalShortcut(statistics: store)
+        var calls = 0
+        shortcut.onPress = { _ in
+            calls += 1
+            XCTAssertEqual(store.totalCount, calls)
+            // An action can return without opening anything or completing work.
+        }
+
+        shortcut.handleEvent(UInt32(kEventHotKeyPressed))
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(store.totalCount, 1)
+        shortcut.handleEvent(UInt32(kEventHotKeyReleased))
+        XCTAssertEqual(store.totalCount, 1)
+        shortcut.handleEvent(UInt32(kEventHotKeyPressed))
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(store.totalCount, 2)
+    }
+
+    func testHeldShortcutCountsOnceAndKeepsForwardingInput() {
+        let store = UsageStatisticsStore(persistChanges: false)
+        let shortcut = GlobalShortcut(statistics: store)
+        var presses = 0
+        var releases = 0
+        shortcut.onPress = { _ in presses += 1 }
+        shortcut.onRelease = { releases += 1 }
+
+        for _ in 0..<3 { shortcut.handleEvent(UInt32(kEventHotKeyPressed)) }
+        XCTAssertEqual(store.totalCount, 1)
+        XCTAssertEqual(presses, 3)
+        shortcut.handleEvent(UInt32(kEventHotKeyReleased))
+        XCTAssertEqual(releases, 1)
+        XCTAssertEqual(store.totalCount, 1)
+        shortcut.handleEvent(UInt32(kEventHotKeyPressed))
+        XCTAssertEqual(store.totalCount, 2)
+    }
+
+    func testSeparateShortcutsCountIndependently() {
+        let store = UsageStatisticsStore(persistChanges: false)
+        let shortcuts = (0..<5).map { _ in GlobalShortcut(statistics: store) }
+        for shortcut in shortcuts { shortcut.handleEvent(UInt32(kEventHotKeyPressed)) }
+        XCTAssertEqual(store.totalCount, 5)
+        for shortcut in shortcuts { shortcut.handleEvent(UInt32(kEventHotKeyReleased)) }
+        XCTAssertEqual(store.totalCount, 5)
+    }
+
+    func testStoppingShortcutClearsHeldStateWithoutCounting() {
+        let store = UsageStatisticsStore(persistChanges: false)
+        let shortcut = GlobalShortcut(statistics: store)
+        shortcut.handleEvent(UInt32(kEventHotKeyPressed))
+        shortcut.stop()
+        XCTAssertEqual(store.totalCount, 1)
+        shortcut.handleEvent(UInt32(kEventHotKeyPressed))
+        XCTAssertEqual(store.totalCount, 2)
+    }
+
     func testCountsSurviveRestartAndRollOverAtLocalMidnight() throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

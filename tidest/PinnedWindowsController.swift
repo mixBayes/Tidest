@@ -114,12 +114,9 @@ final class PinnedWindowsController {
     private var diagnosticLastHoverLogAt: TimeInterval = 0
     #endif
 
-    private let statistics: UsageStatisticsStore
-
     init(settings: AppSettings? = nil, catalog: WindowCatalog? = nil,
-         previewStore: PinnedWindowPreviewStore? = nil, statistics: UsageStatisticsStore? = nil) {
+         previewStore: PinnedWindowPreviewStore? = nil) {
         self.settings = settings ?? .shared
-        self.statistics = statistics ?? .shared
         self.previewStore = self.settings.persistChanges ? previewStore ?? PinnedWindowPreviewStore() : nil
         self.catalog = catalog ?? WindowCatalog()
         do {
@@ -792,7 +789,6 @@ final class PinnedWindowsController {
             size: CGSize(width: 800, height: 800 * combination.height / combination.width))
         thumbnails[entry.id] = image
         savePreview(for: entry.id)
-        if !previewMode { statistics.record() }
         placingCombinationID = entry.id
         defer {
             if placingCombinationID == entry.id {
@@ -868,7 +864,6 @@ final class PinnedWindowsController {
             var entry = PinnedWindowEntry(window: window)
             entry.saved = entry.recordForSaving()
             windows.insert(entry, at: min(max(0, index), windows.count))
-            if !previewMode { statistics.record() }
         }
         if window.allowsThumbnail, let thumbnail { thumbnails[id] = thumbnail }
         persistWindows()
@@ -1053,7 +1048,6 @@ final class PinnedWindowsController {
                 switch presence {
                 case .present:
                     if catalog.activate(window) {
-                        statistics.record()
                         hoverBlockedUntilPointerLeaves = isAtDockEdge(NSEvent.mouseLocation)
                         collapse(animated: true)
                     } else { showMessage("这个窗口暂时无法切换，请再试一次") }
@@ -1084,7 +1078,6 @@ final class PinnedWindowsController {
                 let opened = try await launchService.open(saved)
                 guard isCurrentEntryTask(id, token: token) else { return }
                 if let opened {
-                    statistics.record()
                     bindWindow(opened, to: id)
                     hoverBlockedUntilPointerLeaves = isAtDockEdge(NSEvent.mouseLocation)
                     collapse(animated: true)
@@ -1181,7 +1174,6 @@ final class PinnedWindowsController {
             } else { result = await combinationLayoutService.apply(requests, topology: topology) }
             guard isCurrentEntryTask(id, token: token) else { return }
             if !previewMode { await combinationLayoutService.reveal(result.outcomes, topology: topology) }
-            if !previewMode, result.outcomes.contains(where: { $0.status.isSuccess }) { statistics.record() }
             if choices.count == combination.windows.count, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
                 await refreshCombinationPreview(updated, members: choices.mapValues(\.window))
                 guard isCurrentEntryTask(id, token: token) else { return }

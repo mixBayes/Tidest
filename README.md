@@ -120,7 +120,7 @@ Open **How to use** from the menu bar for animated examples of **Switch windows*
 
 **Settings → Windows** contains preview styles, shortcuts, and the **Dock window** toggle. **Settings → General** contains language and permission settings. Tidest follows your system language until you choose one, and applies changes immediately.
 
-In the menu bar, **Usage Statistics** sits below **How to use** and shows today's uses, all-time uses, and a seven-day bar chart. Hover over the chart to highlight a day and see its count. The info button explains the counting rules: each successful window switch, single-window layout, complete Combined layout, dock addition, or opening from the dock counts once; canceled or failed actions and simply opening a panel do not count. Counting starts when a version with statistics first launches; earlier usage cannot be recovered.
+In the menu bar, **Usage Statistics** sits below **How to use** and shows today's uses, all-time uses, and a seven-day bar chart. Hover over the chart to highlight a day and see its count. The info button explains the counting rules: each press of a shortcut for window switching, single-window layouts, Combined layouts, docked windows, or screenshots counts once, even if you take no further action, cancel, or the action fails. Holding a shortcut does not add extra counts; release and press it again for another use. Subsequent actions within the feature do not add counts. Existing counts are retained. Counting starts when a version with statistics first launches; earlier usage cannot be recovered.
 
 | Permission | Purpose |
 | --- | --- |

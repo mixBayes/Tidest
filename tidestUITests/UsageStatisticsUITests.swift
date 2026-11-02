@@ -14,7 +14,8 @@ final class UsageStatisticsUITests: XCTestCase {
         saveScreenshot(app, name: "statistics-empty")
         app.buttons["statisticsExplanation"].click()
         XCTAssertTrue(app.descendants(matching: .any)["statisticsExplanationPanel"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.staticTexts["取消、失败或只打开面板，不计入次数。"].exists)
+        XCTAssertTrue(app.staticTexts["切换窗口、单窗布局、组合布局、停靠窗口和截图，每按一次快捷键计一次。"].exists)
+        XCTAssertTrue(app.staticTexts["无需继续操作；取消或失败也计入，后续操作不重复计数。"].exists)
         saveScreenshot(app, name: "statistics-explanation")
     }
 

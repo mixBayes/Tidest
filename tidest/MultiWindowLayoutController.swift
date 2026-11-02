@@ -52,7 +52,6 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     var onApplyLayout: ((LayoutCombinationSnapshot) async -> Void)?
 
     private let service = MultiWindowLayoutService()
-    private let statistics: UsageStatisticsStore
     private var panel: NSPanel?
     private var topology: [LayoutDisplay] = []
     private var undoTopology: [LayoutDisplay] = []
@@ -78,12 +77,11 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     private var windowPreviewTask: Task<Void, Never>?
     private var windowPreviewTarget: UUID?
 
-    init(settings: AppSettings? = nil, templates: LayoutTemplateStore? = nil, statistics: UsageStatisticsStore? = nil,
+    init(settings: AppSettings? = nil, templates: LayoutTemplateStore? = nil,
          captureThumbnail: @escaping @MainActor (WindowItem) async -> NSImage? = { await WindowThumbnailCapture.capture($0) }) {
         let resolved = settings ?? .shared
         self.settings = resolved
         self.templates = templates ?? resolved.makeLayoutTemplateStore()
-        self.statistics = statistics ?? .shared
         self.captureThumbnail = captureThumbnail
         super.init()
     }
@@ -547,7 +545,6 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             }
             if !previewMode, outcomes.contains(where: { $0.status.isSuccess }) {
                 await service.reveal(outcomes, topology: expectedTopology)
-                statistics.record()
             }
             for landing in landings { await landing.value }
             if !Task.isCancelled, !displayInvalidated, result.outcomes.allSatisfy({ $0.status.isSuccess }) {

@@ -211,12 +211,12 @@
 "使用次数" = "Uses";
 "%@ 次" = "%@ uses";
 "%@ · %@ 次" = "%@ · %@ uses";
-"切换窗口、完成布局、添加或打开停靠窗口，各计一次。" = "Each window switch, layout, dock addition or dock opening counts as one use.";
+"切换窗口、单窗布局、组合布局、停靠窗口和截图，每按一次快捷键计一次。" = "Each press of a shortcut for window switching, single-window layouts, multi-window layouts, docked windows or screenshots counts as one use.";
 "从 %@ 开始统计，仅保存在这台 Mac 上。" = "Counted since %@. Stored only on this Mac.";
 "仅本机保存" = "Stored on this Mac";
 "始于 %@" = "Since %@";
 "统计说明" = "About these counts";
-"取消、失败或只打开面板，不计入次数。" = "Canceled or failed actions and simply opening a panel do not count.";
+"无需继续操作；取消或失败也计入，后续操作不重复计数。" = "No further action is needed. Canceled or failed actions still count; subsequent actions add no extra uses.";
 
 // Anonymous daily activity
 "发送匿名使用信息" = "Send anonymous usage information";

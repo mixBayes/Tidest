@@ -7,13 +7,16 @@ final class GlobalShortcut {
     private let identifier: UInt32
     private var handler: EventHandlerRef?
     private var hotKey: EventHotKeyRef?
+    private let statistics: UsageStatisticsStore
+    private var isPressed = false
     private(set) var registeredShortcut: WindowShortcut?
     var onPress: ((Int) -> Void)?
     var onRelease: (() -> Void)?
 
-    init() {
+    init(statistics: UsageStatisticsStore? = nil) {
         Self.nextIdentifier += 1
         identifier = Self.nextIdentifier
+        self.statistics = statistics ?? .shared
     }
 
     func start(_ value: WindowShortcut = .default) -> OSStatus {
@@ -33,8 +36,7 @@ final class GlobalShortcut {
                 return MainActor.assumeIsolated {
                     let shortcut = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
                     guard identifier.id == shortcut.identifier else { return OSStatus(eventNotHandledErr) }
-                    if GetEventKind(event) == UInt32(kEventHotKeyPressed) { shortcut.onPress?(1) }
-                    else { shortcut.onRelease?() }
+                    shortcut.handleEvent(GetEventKind(event))
                     return noErr
                 }
             }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
@@ -56,7 +58,21 @@ final class GlobalShortcut {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = nil
         registeredShortcut = nil
+        isPressed = false
         if let handler { RemoveEventHandler(handler) }
         handler = nil
+    }
+
+    func handleEvent(_ kind: UInt32) {
+        if kind == UInt32(kEventHotKeyPressed) {
+            // Count the physical press before the action can be canceled or fail.
+            // Keep forwarding repeats so each feature retains its input behavior.
+            if !isPressed { statistics.record() }
+            isPressed = true
+            onPress?(1)
+        } else if kind == UInt32(kEventHotKeyReleased) {
+            isPressed = false
+            onRelease?()
+        }
     }
 }

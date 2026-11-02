@@ -207,8 +207,7 @@ final class MultiWindowLayoutControllerTests: XCTestCase {
         try XCTSkipIf(NSScreen.screens.isEmpty, "Requires a macOS display session")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "tidest.multi-layout.tests.\(UUID().uuidString)"))
         let settings = AppSettings(defaults: defaults, persistChanges: false)
-        return MultiWindowLayoutController(settings: settings,
-            statistics: UsageStatisticsStore(defaults: defaults, persistChanges: false))
+        return MultiWindowLayoutController(settings: settings)
     }
 
     private func finish(_ controller: MultiWindowLayoutController) async {

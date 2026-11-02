@@ -87,7 +87,6 @@ final class QuickLayoutAnimationTests: XCTestCase {
     }
 
     private func makeController() -> QuickLayoutController {
-        QuickLayoutController(settings: AppSettings(persistChanges: false),
-                              statistics: UsageStatisticsStore(persistChanges: false))
+        QuickLayoutController(settings: AppSettings(persistChanges: false))
     }
 }

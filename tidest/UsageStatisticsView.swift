@@ -139,8 +139,8 @@ struct UsageStatisticsView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(settings.text("统计说明"))
                                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
-                            Text(settings.text("切换窗口、完成布局、添加或打开停靠窗口，各计一次。"))
-                            Text(settings.text("取消、失败或只打开面板，不计入次数。"))
+                            Text(settings.text("切换窗口、单窗布局、组合布局、停靠窗口和截图，每按一次快捷键计一次。"))
+                            Text(settings.text("无需继续操作；取消或失败也计入，后续操作不重复计数。"))
                             Text(settings.text("从 %@ 开始统计，仅保存在这台 Mac 上。", fullDate(statistics.startedAt)))
                         }
                         .font(.system(size: 12)).foregroundStyle(.secondary)
