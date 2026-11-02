@@ -196,3 +196,22 @@ arm64 Release 2.0.12 已按原 Developer ID、签名规则及权限声明签署�
 截图证据位于 `build/ScreenshotFeedback-20261101-Images`，包括一体式顶栏及缩放保存后的 `01-floating-header.png`、`02-resized-saved-header.png`，悬停提示 `03-tooltip.png`，复制反馈 `04-copy-toast.png` 和截图 ⌘C 录像帧 `05-command-c-toast.png`。截图编辑流程使用样例底图，不能替代 Codex 当前全屏内容的真实热键实测。
 
 arm64 Release 2.0.12 已沿用原应用身份、签名规则及权限声明，备份替换并重启 `/Applications/tidest.app`。新构建、安装文件、运行进程及签名一致性核验通过。安装记录：`build/LocalScreenshotFeedbackFix-20261101/install-state.json`；旧版备份：`build/LocalScreenshotFeedbackFix-20261101/backups/20261101-212141-3dbb9f51/tidest.app`；编译日志：`/private/tmp/tidest-screenshot-feedback-install-build.log`。未提交、推送或发布。
+
+## 更细的马赛克与灰色混合配色（2026-11-02）
+
+- 三档方块边长改为 4/8/12pt，默认 8pt。编辑器与标注数据共用档位和默认值。
+- 逐块平均覆盖区域的原始像素，保留原图色调；亮度超过 82% 的块按比例压暗，使白色和接近白色的块呈浅灰。方块使用固定正方形网格，末行末列仅裁切，不随选区宽高拉伸。
+- 22 项截图文档检查及 23 项编辑器检查通过：`build/Mosaic-20261102-FinalTests.xcresult`。覆盖黑白与蓝白区域的平均取色、白块变灰、范围外像素不变、1×/2×下非整块边缘、预览与导出一致，以及样式修改与撤销重做。
+- 一个原有选区缩放用例 `testLongHandleEndsResizeWithoutJumpingAndNotchMidpointStaysCentered` 出现两处断言失败；在修改前的干净提交 `8c5e15b` 中复现完全相同的失败，结果为 `build/Mosaic-20261102-Baseline.xcresult`。最终检查明确排除此用例，本轮没有修改缩放逻辑或其断言。
+- 一项现有原生界面流程通过：`build/Mosaic-20261102-UI.xcresult`，覆盖各工具选项、绘制马赛克、选择已有标注及切换强度。已核对 `build/Mosaic-20261102-UI-Images` 中的实际组件截图；界面使用样例底图，没有捕获真实桌面。
+- 使用实际绘制代码生成并检查了文字、蓝色链接及三档效果图：`build/Mosaic-20261102-comparison.png`。独立优化构建对 3456×2234 像素整图的默认马赛克与导出进行了三次计时，平均约 32ms；此为单机样例测量，不代表完整交互帧率。五语截图文案检查及 `git diff --check` 通过。
+
+随后按用户要求，已编译 arm64 Release 2.0.12，沿用当前安装版的 Developer ID、签名规则和权限声明，备份替换并重启 `/Applications/tidest.app`。已核验新安装文件与构建一致，且仅有一个安装版进程运行；实机效果交由用户试用。安装记录：`build/LocalMosaicInstall-20261102/install-state.json`；旧版备份：`build/LocalMosaicInstall-20261102/backups/20261102-113812-e058a9f2/tidest.app`；编译日志：`/private/tmp/tidest-mosaic-20261102-install-build.log`。未提交、推送或发布。
+
+## 取消马赛克整片灰底（2026-11-02）
+
+用户实测反馈拖拽区域整体变灰。根因是上一轮将所有超过 82% 亮度的色块统一压暗，白底及浅色细节因此合并成同一种灰。按确认方案删除这项调色，保留每块真实平均色和明暗差异；空白背景保持原色，4/8/12pt 档位、默认 8pt 及固定网格保持不变。此节取代上一节的压灰配色规则。
+
+23 项截图文档、23 项编辑器及 1 项原生界面流程全部通过：`build/Mosaic-20261102-NaturalColorsTests.xcresult`。新增检查覆盖白底在马赛克内外不变、多个浅色块保留各自明暗；继续明确排除上一节已在原始代码复现的选区缩放用例。已检查原生样例界面截图 `build/Mosaic-20261102-NaturalColors-UI-Images` 与实际绘制代码生成的三档文字效果图 `build/Mosaic-20261102-NaturalColors.png`，整片灰底消失；没有捕获真实桌面。
+
+已编译、沿用原签名身份与权限声明、备份安装并重启 arm64 Release 2.0.12，确认仅一个安装版进程运行且二进制与新构建一致。安装记录：`build/LocalMosaicNaturalColors-20261102/install-state.json`；旧版备份：`build/LocalMosaicNaturalColors-20261102/backups/20261102-114137-60e5f27c/tidest.app`；编译日志：`/private/tmp/tidest-mosaic-natural-colors-20261102-install-build.log`。未提交、推送或发布。

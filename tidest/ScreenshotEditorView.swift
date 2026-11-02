@@ -22,7 +22,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate, NSTextFieldDelegat
     private var color = NSColor.systemRed
     private var lineWidth: CGFloat = 3
     private var fontSize: CGFloat = 18
-    private var mosaicBlockSize: CGFloat = 24
+    private var mosaicBlockSize = ScreenshotAnnotation.defaultMosaicBlockSize
     private var selectedAnnotation: UUID?
     private var trackingAreasForCursor: [NSTrackingArea] = []
     private var startPoint = CGPoint.zero
@@ -743,7 +743,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate, NSTextFieldDelegat
             }
             row.addArrangedSubview(separator())
         }
-        let values: [CGFloat] = value == .mosaic ? [12, 24, 36] : (value == .text ? [18, 24, 32] : [1.5, 3, 6])
+        let values: [CGFloat] = value == .mosaic ? ScreenshotAnnotation.mosaicBlockSizes : (value == .text ? [18, 24, 32] : [1.5, 3, 6])
         for (index, number) in values.enumerated() {
             let button: NSButton
             if value == .text {
@@ -880,7 +880,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate, NSTextFieldDelegat
         for (item, button) in toolButtons { highlight(button, selected: item == tool, imageSymbol: true) }
         let palette: [NSColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .white, .black]
         for button in colorButtons { highlight(button, selected: palette[button.tag] == color) }
-        let values: [CGFloat] = optionsTool == .mosaic ? [12, 24, 36] : (optionsTool == .text ? [18, 24, 32] : [1.5, 3, 6])
+        let values: [CGFloat] = optionsTool == .mosaic ? ScreenshotAnnotation.mosaicBlockSizes : (optionsTool == .text ? [18, 24, 32] : [1.5, 3, 6])
         let current = optionsTool == .mosaic ? mosaicBlockSize : (optionsTool == .text ? fontSize : lineWidth)
         for button in optionButtons { highlight(button, selected: values[button.tag] == current) }
         undoButton?.isEnabled = document.canUndo
@@ -927,7 +927,7 @@ final class ScreenshotEditorView: NSView, NSTextViewDelegate, NSTextFieldDelegat
             textInput?.font = .systemFont(ofSize: fontSize)
             layoutTextInput()
         case .mosaic:
-            mosaicBlockSize = [CGFloat(12), 24, 36][sender.tag]
+            mosaicBlockSize = ScreenshotAnnotation.mosaicBlockSizes[sender.tag]
         default:
             lineWidth = [CGFloat(1.5), 3, 6][sender.tag]
         }

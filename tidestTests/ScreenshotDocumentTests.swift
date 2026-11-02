@@ -172,7 +172,7 @@ final class ScreenshotDocumentTests: XCTestCase {
         let text = ScreenshotAnnotation(tool: .text, points: [.zero], color: .red, width: 9, text: "Screenshot")
         let mosaic = ScreenshotAnnotation(tool: .mosaic, points: [.zero, CGPoint(x: 100, y: 100)], color: .blue, width: 1)
         XCTAssertEqual(text.fontSize, 18)
-        XCTAssertEqual(mosaic.mosaicBlockSize, 24)
+        XCTAssertEqual(mosaic.mosaicBlockSize, 8)
         var thinText = text
         thinText.width = 1
         XCTAssertEqual(thinText.frame, text.frame, "Changing drawing line width must not resize text")
@@ -236,14 +236,14 @@ final class ScreenshotDocumentTests: XCTestCase {
         let document = ScreenshotDocument(image: source, canvasSize: CGSize(width: 240, height: 120))
         document.selection = CGRect(x: 0, y: 0, width: 240, height: 120)
         let points = [CGPoint(x: 24, y: 12), CGPoint(x: 216, y: 108)]
-        document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: points, color: .red, width: 3, mosaicBlockSize: 12)]
+        document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: points, color: .red, width: 3, mosaicBlockSize: 4)]
         let weak = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
-        document.annotations[0].mosaicBlockSize = 36
+        document.annotations[0].mosaicBlockSize = 12
         let strong = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
         let weakDetail = try horizontalTransitions(in: weak, x: 48..<432, y: 120)
         let strongDetail = try horizontalTransitions(in: strong, x: 48..<432, y: 120)
         XCTAssertGreaterThan(weakDetail, strongDetail + 8, "Larger mosaic blocks must remove more detail")
-        XCTAssertLessThanOrEqual(strongDetail, 5)
+        XCTAssertLessThanOrEqual(strongDetail, 15)
         let original = NSBitmapImageRep(cgImage: source)
         for point in [CGPoint(x: 20, y: 120), CGPoint(x: 450, y: 120), CGPoint(x: 200, y: 10), CGPoint(x: 200, y: 230)] {
             XCTAssertEqual(weak.colorAt(x: Int(point.x), y: Int(point.y)), original.colorAt(x: Int(point.x), y: Int(point.y)))
@@ -264,25 +264,122 @@ final class ScreenshotDocumentTests: XCTestCase {
         XCTAssertEqual(try pixelData(document.render()), before)
     }
 
+    func testMosaicAveragesAllCoveredPixelsAndPreservesMixedColor() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 48, height: 32))
+        context.setFillColor(NSColor.blue.cgColor)
+        for x in stride(from: 0, to: 48, by: 16) {
+            context.fill(CGRect(x: x, y: 0, width: 8, height: 32))
+        }
+        let document = ScreenshotDocument(image: try XCTUnwrap(context.makeImage()), canvasSize: CGSize(width: 24, height: 16))
+        document.selection = CGRect(x: 0, y: 0, width: 24, height: 16)
+        document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: [.zero, CGPoint(x: 24, y: 16)], color: .red, width: 3)]
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
+        for y in 0..<32 {
+            for x in 0..<48 {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(color.redComponent, 0.5, accuracy: 0.01)
+                XCTAssertEqual(color.greenComponent, 0.5, accuracy: 0.01)
+                XCTAssertEqual(color.blueComponent, 1, accuracy: 0.01)
+            }
+        }
+    }
+
+    func testMosaicPreservesWhiteBackgroundInsideAndOutsideItsBounds() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 48, height: 32))
+        let document = ScreenshotDocument(image: try XCTUnwrap(context.makeImage()), canvasSize: CGSize(width: 24, height: 16))
+        document.selection = CGRect(x: 0, y: 0, width: 24, height: 16)
+        document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 4, y: 4), CGPoint(x: 20, y: 12)], color: .red, width: 3)]
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
+        for y in 0..<32 {
+            for x in 0..<48 {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(color.redComponent, 1, accuracy: 0.01)
+                XCTAssertEqual(color.greenComponent, color.redComponent, accuracy: 0.01)
+                XCTAssertEqual(color.blueComponent, color.redComponent, accuracy: 0.01)
+            }
+        }
+    }
+
+    func testMosaicPreservesDifferencesBetweenBrightBlocks() throws {
+        let shades: [CGFloat] = [0.84, 0.9, 0.96, 1]
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for (index, shade) in shades.enumerated() {
+            context.setFillColor(NSColor(deviceRed: shade, green: shade, blue: shade, alpha: 1).cgColor)
+            context.fill(CGRect(x: index * 16, y: 0, width: 16, height: 16))
+        }
+        let document = ScreenshotDocument(image: try XCTUnwrap(context.makeImage()), canvasSize: CGSize(width: 32, height: 8))
+        document.selection = CGRect(x: 0, y: 0, width: 32, height: 8)
+        document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: [.zero, CGPoint(x: 32, y: 8)], color: .red, width: 3)]
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
+        for (index, shade) in shades.enumerated() {
+            let color = try XCTUnwrap(bitmap.colorAt(x: index * 16 + 8, y: 8)?.usingColorSpace(.deviceRGB))
+            XCTAssertEqual(color.redComponent, shade, accuracy: 0.01)
+            XCTAssertEqual(color.greenComponent, shade, accuracy: 0.01)
+            XCTAssertEqual(color.blueComponent, shade, accuracy: 0.01)
+        }
+    }
+
+    func testMosaicKeepsSquareBlocksAndClipsPartialEdgesAtBothDisplayScales() throws {
+        for scale in [1, 2] {
+            let side = 40 * scale
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            // Separate horizontal/vertical gradients reveal both block boundaries.
+            for y in 0..<side {
+                for x in 0..<side {
+                    context.setFillColor(NSColor(deviceRed: CGFloat(x) / CGFloat(side) * 0.6,
+                                                 green: CGFloat(side - 1 - y) / CGFloat(side) * 0.6,
+                                                 blue: 0.2, alpha: 1).cgColor)
+                    context.fill(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            let document = ScreenshotDocument(image: try XCTUnwrap(context.makeImage()), canvasSize: CGSize(width: 40, height: 40))
+            document.selection = CGRect(x: 0, y: 0, width: 40, height: 40)
+            document.annotations = [ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 4, y: 5), CGPoint(x: 27, y: 24)], color: .red, width: 3)]
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(document.render()))
+            for offset in 0..<(23 * scale) {
+                let start = offset / (8 * scale) * (8 * scale)
+                let end = min(start + 8 * scale, 23 * scale)
+                let expectedRed = CGFloat(4 * scale) + CGFloat(start + end - 1) / 2
+                let color = try XCTUnwrap(bitmap.colorAt(x: 4 * scale + offset, y: 17 * scale)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(color.redComponent, expectedRed / CGFloat(side) * 0.6, accuracy: 0.01)
+            }
+            for offset in 0..<(19 * scale) {
+                let start = offset / (8 * scale) * (8 * scale)
+                let end = min(start + 8 * scale, 19 * scale)
+                let expectedGreen = CGFloat(16 * scale) + CGFloat(start + end - 1) / 2
+                let color = try XCTUnwrap(bitmap.colorAt(x: 5 * scale, y: 16 * scale + offset)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(color.greenComponent, expectedGreen / CGFloat(side) * 0.6, accuracy: 0.01)
+            }
+        }
+    }
+
     func testUndoRedoRestoresIndependentFontAndMosaicStrength() throws {
         let document = ScreenshotDocument(image: try makeGradientImage(), canvasSize: CGSize(width: 240, height: 120))
         document.selection = CGRect(x: 0, y: 0, width: 240, height: 120)
         document.annotations = [
-            ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 24, y: 12), CGPoint(x: 216, y: 108)], color: .red, width: 1, mosaicBlockSize: 12),
+            ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 24, y: 12), CGPoint(x: 216, y: 108)], color: .red, width: 1, mosaicBlockSize: 4),
             ScreenshotAnnotation(tool: .text, points: [CGPoint(x: 30, y: 30)], color: .white, width: 3, text: "A", fontSize: 18)
         ]
         let before = try pixelData(document.render())
         document.checkpoint()
-        document.annotations[0].mosaicBlockSize = 36
+        document.annotations[0].mosaicBlockSize = 12
         document.annotations[1].fontSize = 36
         let after = try pixelData(document.render())
         XCTAssertNotEqual(before, after)
         document.undo()
-        XCTAssertEqual(document.annotations[0].mosaicBlockSize, 12)
+        XCTAssertEqual(document.annotations[0].mosaicBlockSize, 4)
         XCTAssertEqual(document.annotations[1].fontSize, 18)
         XCTAssertEqual(try pixelData(document.render()), before)
         document.redo()
-        XCTAssertEqual(document.annotations[0].mosaicBlockSize, 36)
+        XCTAssertEqual(document.annotations[0].mosaicBlockSize, 12)
         XCTAssertEqual(document.annotations[1].fontSize, 36)
         XCTAssertEqual(try pixelData(document.render()), after)
     }
@@ -291,7 +388,7 @@ final class ScreenshotDocumentTests: XCTestCase {
         let image = try makeGradientImage()
         let document = ScreenshotDocument(image: image, canvasSize: CGSize(width: 240, height: 120))
         document.selection = CGRect(x: 0, y: 0, width: 240, height: 120)
-        let mosaic = ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 24, y: 12), CGPoint(x: 216, y: 108)], color: .red, width: 3, mosaicBlockSize: 36)
+        let mosaic = ScreenshotAnnotation(tool: .mosaic, points: [CGPoint(x: 24, y: 13), CGPoint(x: 215, y: 108)], color: .red, width: 3, mosaicBlockSize: 8)
         document.annotations = [mosaic]
         let preview = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: try XCTUnwrap(image.colorSpace), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

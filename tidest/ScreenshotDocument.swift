@@ -29,6 +29,9 @@ enum ScreenshotTool: Int, CaseIterable {
 }
 
 struct ScreenshotAnnotation {
+    static let mosaicBlockSizes: [CGFloat] = [4, 8, 12]
+    static let defaultMosaicBlockSize: CGFloat = 8
+
     let id: UUID
     var tool: ScreenshotTool
     var points: [CGPoint]
@@ -40,7 +43,8 @@ struct ScreenshotAnnotation {
     var mosaicBlockSize: CGFloat
 
     init(tool: ScreenshotTool, points: [CGPoint], color: NSColor, width: CGFloat, text: String = "",
-         fontSize: CGFloat = 18, textWidth: CGFloat? = nil, mosaicBlockSize: CGFloat = 24) {
+         fontSize: CGFloat = 18, textWidth: CGFloat? = nil,
+         mosaicBlockSize: CGFloat = ScreenshotAnnotation.defaultMosaicBlockSize) {
         id = UUID()
         self.tool = tool
         self.points = points
@@ -263,14 +267,53 @@ final class ScreenshotDocument {
         let sx = CGFloat(image.width) / canvasSize.width, sy = CGFloat(image.height) / canvasSize.height
         let crop = CGRect(x: rect.minX * sx, y: (canvasSize.height - rect.maxY) * sy,
                           width: rect.width * sx, height: rect.height * sy).integral
+        let columns = Int(ceil(rect.width / blockSize)), rows = Int(ceil(rect.height / blockSize))
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let source = image.cropping(to: crop),
-              let small = CGContext(data: nil, width: max(1, Int(rect.width / blockSize)), height: max(1, Int(rect.height / blockSize)),
+              let pixels = CGContext(data: nil, width: source.width, height: source.height,
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: bitmapInfo),
+              let small = CGContext(data: nil, width: columns, height: rows,
                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        small.interpolationQuality = .low
-        small.draw(source, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+                                    bitmapInfo: bitmapInfo),
+              let sourceData = pixels.data?.assumingMemoryBound(to: UInt8.self),
+              let blockData = small.data?.assumingMemoryBound(to: UInt8.self) else { return }
+        pixels.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        let offsetX = rect.minX * sx - crop.minX
+        let offsetY = (canvasSize.height - rect.maxY) * sy - crop.minY
+        for row in 0..<rows {
+            let minY = Int(floor(offsetY + CGFloat(row) * blockSize * sy))
+            let maxY = min(source.height, Int(ceil(offsetY + min(rect.height, CGFloat(row + 1) * blockSize) * sy)))
+            for column in 0..<columns {
+                let minX = Int(floor(offsetX + CGFloat(column) * blockSize * sx))
+                let maxX = min(source.width, Int(ceil(offsetX + min(rect.width, CGFloat(column + 1) * blockSize) * sx)))
+                var red = 0, green = 0, blue = 0, alpha = 0
+                // Average every covered source pixel, including thin strokes that
+                // a single resampling point could miss on a white background.
+                for y in minY..<maxY {
+                    for x in minX..<maxX {
+                        let index = y * pixels.bytesPerRow + x * 4
+                        red += Int(sourceData[index])
+                        green += Int(sourceData[index + 1])
+                        blue += Int(sourceData[index + 2])
+                        alpha += Int(sourceData[index + 3])
+                    }
+                }
+                let count = Double((maxX - minX) * (maxY - minY))
+                let r = Double(red) / count, g = Double(green) / count, b = Double(blue) / count
+                let a = Double(alpha) / count
+                let index = row * small.bytesPerRow + column * 4
+                blockData[index] = UInt8(r.rounded())
+                blockData[index + 1] = UInt8(g.rounded())
+                blockData[index + 2] = UInt8(b.rounded())
+                blockData[index + 3] = UInt8(a.rounded())
+            }
+        }
         guard let pixelated = small.makeImage() else { return }
+        context.clip(to: rect)
         context.interpolationQuality = .none
-        context.draw(pixelated, in: rect)
+        // Keep full blocks square; clip only the final row and column.
+        context.draw(pixelated, in: CGRect(x: rect.minX, y: rect.maxY - CGFloat(rows) * blockSize,
+                                          width: CGFloat(columns) * blockSize, height: CGFloat(rows) * blockSize))
     }
 }

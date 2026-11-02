@@ -594,11 +594,11 @@ final class ScreenshotEditorTests: XCTestCase {
         XCTAssertFalse(descendants(secondary).contains { $0.accessibilityIdentifier().hasPrefix("screenshotColor") })
         let strong = try XCTUnwrap(descendants(secondary).first { $0.accessibilityIdentifier() == "screenshotMosaicStrength2" } as? NSButton)
         strong.performClick(nil)
-        XCTAssertEqual(editor.document.annotations[0].mosaicBlockSize, 36)
+        XCTAssertEqual(editor.document.annotations[0].mosaicBlockSize, 12)
         XCTAssertEqual(editor.document.annotations[0].width, 3)
         XCTAssertEqual(editor.document.annotations[0].color, .red)
         editor.document.undo()
-        XCTAssertEqual(editor.document.annotations[0].mosaicBlockSize, 24)
+        XCTAssertEqual(editor.document.annotations[0].mosaicBlockSize, 8)
     }
 
     private func beginText(at point: CGPoint, in window: NSWindow, editor: ScreenshotEditorView) throws -> NSTextView {
