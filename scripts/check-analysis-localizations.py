@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Check intelligent-analysis strings in all five app languages."""
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LANGUAGES = ("en", "zh-Hans", "zh-Hant", "ja", "ko")
+PAIR = re.compile(r'^("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*");\s*$', re.M)
+sources = [*ROOT.glob("tidest/*Analysis*.swift")]
+required = {"智能分析", "智能分析设置"}
+for source in sources:
+    for literal in re.findall(r'"([^"\n\\]*)"', source.read_text()):
+        if re.search(r"[\u4e00-\u9fff]", literal):
+            required.add(literal)
+errors = []
+for language in LANGUAGES:
+    table = {}
+    for key, value in PAIR.findall((ROOT / "tidest" / f"{language}.lproj" / "Localizable.strings").read_text()):
+        key, value = json.loads(key), json.loads(value)
+        if key in table:
+            errors.append(f"{language}: duplicate key: {key}")
+        table[key] = value
+        if sorted(re.findall(r"%(?:\d+\$)?[@diuf]", key)) != sorted(re.findall(r"%(?:\d+\$)?[@diuf]", value)):
+            errors.append(f"{language}: placeholder mismatch: {key}")
+    for missing in sorted(required - table.keys()):
+        errors.append(f"{language}: missing key: {missing}")
+    print(f"{language}: {len(required)} required analysis keys checked")
+if errors:
+    raise SystemExit("\n".join(errors))
+print("Analysis localization checks passed.")

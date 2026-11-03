@@ -5,6 +5,56 @@ import XCTest
 /// macOS integration with the real panel and sample windows; never invokes AX writes.
 @MainActor
 final class MultiWindowLayoutControllerTests: XCTestCase {
+    func testSuggestedLayoutOpensEmptyDraftWithoutApplyingAndNeverOverwritesAnOpenDraft() throws {
+        let controller = try makeController()
+        defer { controller.dismiss() }
+        let suggested = LayoutStartingPoint.largeLeft.makeRegion()
+        var outcomes: [IntelligentAnalysisLayoutOutcome] = []
+        controller.onAnalysisLayoutOutcome = { outcomes.append($0) }
+        XCTAssertTrue(controller.presentSuggestedLayout(suggested, preview: true))
+        XCTAssertEqual(controller.draft?.root, suggested)
+        XCTAssertTrue(controller.draft?.assignments.isEmpty == true)
+        XCTAssertFalse(controller.canApply)
+        XCTAssertFalse(controller.isApplying)
+        XCTAssertTrue(controller.outcomes.isEmpty)
+        XCTAssertTrue(outcomes.isEmpty)
+
+        let region = try XCTUnwrap(controller.draft?.root.leafIDs.first)
+        controller.selectRegion(region)
+        controller.chooseWindow(try XCTUnwrap(controller.windows.first?.id))
+        let edited = controller.draft
+        XCTAssertFalse(controller.presentSuggestedLayout(LayoutStartingPoint.grid.makeRegion(), preview: true))
+        XCTAssertEqual(controller.draft, edited)
+        XCTAssertTrue(outcomes.isEmpty)
+    }
+
+    func testSuggestedLayoutRejectsInvalidStructureWithoutOpeningEditor() throws {
+        let controller = try makeController()
+        let invalid = LayoutRegion.split(UUID(), .columns, .nan, .leaf(UUID()), .leaf(UUID()))
+        XCTAssertFalse(controller.presentSuggestedLayout(invalid, preview: true))
+        XCTAssertFalse(controller.isPresented)
+        XCTAssertNil(controller.draft)
+    }
+
+    func testPreviewApplicationAndRestorationNeverEnterAnalysisHistory() async throws {
+        let controller = try makeController()
+        defer { controller.dismiss() }
+        var outcomes: [IntelligentAnalysisLayoutOutcome] = []
+        controller.onAnalysisLayoutOutcome = { outcomes.append($0) }
+        XCTAssertTrue(controller.presentSuggestedLayout(LayoutStartingPoint.columns.makeRegion(), preview: true))
+        let regions = try XCTUnwrap(controller.draft?.root.leafIDs)
+        for (region, window) in zip(regions, controller.windows) {
+            controller.selectRegion(region)
+            controller.chooseWindow(window.id)
+        }
+        controller.apply()
+        await finish(controller)
+        controller.present(preview: true)
+        controller.undoApplication()
+        await finish(controller)
+        XCTAssertTrue(outcomes.isEmpty)
+    }
+
     func testPreviewAssignmentsRequireExplicitApplyAndUndoHasASeparateOperation() async throws {
         let controller = try makeController()
         defer { controller.dismiss() }

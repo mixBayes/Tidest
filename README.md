@@ -13,6 +13,7 @@ Choose individual windows, arrange them on screen, and keep frequently used fold
 - **Combined layout:** open a translucent fullscreen overlay, split regions directly on your screen, drag shared dividers, choose windows, and apply together.
 - **Dock window:** keep previews at either screen edge. Enable **Keep** to reopen closed Finder folders, macOS Terminal directories, and Safari or Chrome tabs.
 - **Screenshot:** select a region or window, add shapes, arrows, text or mosaic, then copy, save as PNG, or keep the image floating on screen.
+- **Intelligent Analysis:** opt in to app usage statistics, daily reviews, and evidence-based layout suggestions. Preview a layout, choose its windows, and confirm before applying; optionally connect your own model API.
 - **Make it yours:** customize shortcuts and choose English, Simplified Chinese, Traditional Chinese, Japanese, or Korean. Combined layout defaults to Option + Shift + Q.
 
 ## Get started
@@ -116,6 +117,12 @@ Saved folders, directories, and tabs follow changes while the window is open. Re
 
 ## Settings and permissions
 
+Open **Intelligent Analysis** from the menu bar for daily usage, reviews, and layout suggestions. Statistics start off. Enable, pause, exclude apps, or delete analysis history in the page or **Settings → Intelligent Analysis**. Foreground time includes reading and waiting and does not measure work output. Window changes cover continuously observed focused windows rather than every desktop operation. Actual layout results remain separate from shortcut presses in **Usage Statistics**.
+
+Cloud analysis starts off independently. Configure a full HTTPS Chat Completions endpoint, model name, and API key; the service must support Structured Outputs. Tidest sends limited app usage summaries, evidence, and candidate suggestions for the model to select and order. Measurements and layout geometry are calculated locally, and the model cannot move windows. While running, Tidest checks completed dates for daily reviews; after quitting or sleeping it checks again when running resumes. Reviews can also be generated manually. Network errors do not interrupt window management.
+
+Suggestions open the existing layout editor with empty window choices. Choose the exact windows before confirming, and use the existing revert action afterward. Repeated complete combined layouts can be saved as templates. Ignore and Not applicable feedback temporarily suppress matching suggestions. Keyboard/mouse statistics, local models, and replacing an existing template's split structure are deferred.
+
 Open **How to use** from the menu bar for animated examples of **Switch windows**, **Single-window layout**, **Combined layout**, and **Dock window**, using your current shortcuts. Pause, replay, drag the progress bar, or click a step to inspect it. Seeking pauses at that position; choose **Resume** to continue. With macOS **Reduce motion** enabled, drag the bar or choose a static step instead. Reading the guide does not require permissions.
 
 **Settings → Windows** contains preview styles, shortcuts, and the **Dock window** toggle. **Settings → General** contains language and permission settings. Tidest follows your system language until you choose one, and applies changes immediately.
@@ -149,6 +156,7 @@ Activity is recorded only when you open a panel or interact with Tidest; running
 - **Kept windows** also save supported Finder folders, Terminal directories, or browser tab URLs.
 - **Preferences and window records** use macOS `UserDefaults`, the system's local settings storage.
 - **Usage counts** store only daily totals and the counting start date, with no action history or uploads.
+- **Intelligent Analysis** stores app identities and names, time-bucket summaries, normalized window geometry, and layout results. Time buckets are retained for 30 days and daily summaries and reviews for 90 days, in `~/Library/Application Support/com.mixbayes.tidest/IntelligentAnalysis/`. API keys are kept separately in macOS Keychain. Analysis does not save transient window IDs, titles, document names, URLs, input contents, screenshots, or pointer paths. Optional cloud requests contain only a limited summary, without window geometry or raw events. Excluding an app removes its existing analysis records; deleting analysis history leaves docked windows and shortcut statistics intact.
 - **Daily activity markers** store the random installation ID and the most recent successfully reported Beijing calendar date locally to avoid duplicate reports across restarts.
 - **Dock previews** are PNG files in `~/Library/Application Support/com.mixbayes.tidest/PinnedPreviews/`. Removing an item deletes its corresponding preview.
 

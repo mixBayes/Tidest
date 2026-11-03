@@ -7,6 +7,9 @@ import OSLog
 @MainActor
 final class PinnedWindowsController {
     var onActivateCombination: (() -> Void)?
+    var onAnalysisLayoutOutcome: ((IntelligentAnalysisLayoutOutcome) -> Void)?
+    var isApplyingLayout: Bool { !layoutOperations.isEmpty }
+    private var layoutOperations: Set<UUID> = []
     private struct PickedWindow {
         let id = UUID()
         let selectionID: UUID
@@ -1017,7 +1020,7 @@ final class PinnedWindowsController {
             }
             let topology = LayoutDisplay.current()
             let requests = combination.restorationRequests(using: choices, on: topology)
-            let result = await combinationLayoutService.apply(requests, topology: topology, restoring: true)
+            let result = await applyCombinationLayout(requests, topology: topology, restoring: true)
             let failures = result.outcomes.filter { !$0.status.isSuccess }.count
             if failures > 0 {
                 Self.diagnostics.notice("Unpinned combination restore skipped=\(failures) id=\(id.uuidString, privacy: .public)")
@@ -1162,16 +1165,16 @@ final class PinnedWindowsController {
                     }
                 }
             }
+            let unavailableApplications = combination.root.leafIDs.compactMap { leaf -> AnalysisApplication? in
+                guard choices[leaf] == nil, let saved = combination.windows[leaf] else { return nil }
+                return AnalysisApplication(bundleIdentifier: saved.applicationBundleIdentifier, name: saved.applicationName)
+            }
+            let result = await applyCombinationLayout(requests, topology: topology,
+                unavailableApplications: unavailableApplications, layoutFrames: combination.root.leaves.map(\.frame))
             guard !requests.isEmpty else {
                 showMessage(firstError ?? "部分窗口未能恢复，请再试一次。")
                 return
             }
-            let result: LayoutBatchResult
-            if previewMode {
-                result = LayoutBatchResult(outcomes: requests.map {
-                    LayoutWindowOutcome(choice: $0.0, requested: $0.1, actual: $0.1, status: .placed)
-                }, originals: [])
-            } else { result = await combinationLayoutService.apply(requests, topology: topology) }
             guard isCurrentEntryTask(id, token: token) else { return }
             if !previewMode { await combinationLayoutService.reveal(result.outcomes, topology: topology) }
             if choices.count == combination.windows.count, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
@@ -1182,6 +1185,27 @@ final class PinnedWindowsController {
             if !previewMode { combinationLayoutService.verifyAfterCompletion(result.outcomes, topology: topology) }
         }
         render()
+    }
+
+    func applyCombinationLayout(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay],
+                                restoring: Bool = false,
+                                unavailableApplications: [AnalysisApplication] = [],
+                                layoutFrames: [CGRect] = []) async -> LayoutBatchResult {
+        guard !requests.isEmpty || !unavailableApplications.isEmpty else { return LayoutBatchResult(outcomes: [], originals: []) }
+        if previewMode {
+            return LayoutBatchResult(outcomes: requests.map {
+                LayoutWindowOutcome(choice: $0.0, requested: $0.1, actual: $0.1,
+                                    status: restoring ? .restored : .placed)
+            }, originals: [])
+        }
+        let operation = UUID()
+        layoutOperations.insert(operation)
+        defer { layoutOperations.remove(operation) }
+        let result = await combinationLayoutService.apply(requests, topology: topology, restoring: restoring)
+        onAnalysisLayoutOutcome?(.combination(result.outcomes, action: restoring ? .undo : .combination,
+                                              source: .tidest, displays: topology,
+                                              unavailableApplications: unavailableApplications, layoutFrames: layoutFrames))
+        return result
     }
 
     func refreshCombinationPreviews(matching snapshot: LayoutCombinationSnapshot) async {

@@ -4,6 +4,59 @@ import XCTest
 
 @MainActor
 final class PinnedLayoutCombinationTests: XCTestCase {
+    func testRealCombinationAttemptsAndRestorationsReportResultsBeforeReleasingObservationSuppression() async throws {
+        let dock = PinnedWindowsController(settings: AppSettings(persistChanges: false))
+        defer { dock.stop() }
+        let original = originChoice(captureID: 11, processID: 0)
+        var window = original.window
+        window.applicationBundleIdentifier = "com.example.app"
+        let choice = LayoutWindowChoice(window: window, processLaunchDate: original.processLaunchDate)
+        let display = originDisplay()
+        let frames = LayoutStartingPoint.columns.makeRegion().leaves.map(\.frame)
+        var events: [IntelligentAnalysisLayoutOutcome] = []
+        dock.onAnalysisLayoutOutcome = {
+            XCTAssertTrue(dock.isApplyingLayout, "AX notifications must still be suppressed while the final baseline is recorded")
+            events.append($0)
+        }
+        // PID 0 is not an application: the real service rejects it before any
+        // window write. This exercises the production reporting path safely.
+        for restoring in [false, true] {
+            _ = await dock.applyCombinationLayout([(choice, display.layoutArea)], topology: [display],
+                                                 restoring: restoring, layoutFrames: restoring ? [] : frames)
+            XCTAssertFalse(dock.isApplyingLayout)
+        }
+        XCTAssertEqual(events.map(\.action), [.combination, .undo])
+        XCTAssertEqual(events.map(\.status), [.failure, .failure])
+        XCTAssertEqual(events.map(\.failedWindowCount), [1, 1])
+        XCTAssertEqual(events.first?.windows.first?.bundleIdentifier, "com.example.app")
+        XCTAssertEqual(events.first?.layoutFrames, frames)
+    }
+
+    func testPreviewAndEmptyCombinationOperationsNeverEnterAnalysis() async {
+        let dock = PinnedWindowsController(settings: AppSettings(persistChanges: false))
+        defer { dock.stop() }
+        var count = 0
+        dock.onAnalysisLayoutOutcome = { _ in count += 1 }
+        _ = await dock.applyCombinationLayout([], topology: [originDisplay()])
+        dock.showPreview(count: 0)
+        _ = await dock.applyCombinationLayout([(originChoice(captureID: 11), originDisplay().layoutArea)], topology: [originDisplay()])
+        XCTAssertEqual(count, 0)
+        XCTAssertFalse(dock.isApplyingLayout)
+    }
+
+    func testCombinationWithNoRecoverableWindowsStillReportsItsFailedParticipants() async {
+        let dock = PinnedWindowsController(settings: AppSettings(persistChanges: false))
+        defer { dock.stop() }
+        let app = AnalysisApplication(bundleIdentifier: "com.example.app", name: "Example")
+        var event: IntelligentAnalysisLayoutOutcome?
+        dock.onAnalysisLayoutOutcome = { event = $0 }
+        _ = await dock.applyCombinationLayout([], topology: [originDisplay()], unavailableApplications: [app])
+        XCTAssertEqual(event?.status, .failure)
+        XCTAssertEqual(event?.failedWindowCount, 1)
+        XCTAssertEqual(event?.windows.first?.bundleIdentifier, app.bundleIdentifier)
+        XCTAssertFalse(dock.isApplyingLayout)
+    }
+
     func testOriginalPositionsSurviveRestartAndReopenedMemberUpdates() throws {
         let suite = "com.mixbayes.tidest.tests.combination-origins.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

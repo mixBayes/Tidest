@@ -50,6 +50,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     let settings: AppSettings
     var onSaveCombination: ((LayoutCombinationSnapshot, Bool) async throws -> Void)?
     var onApplyLayout: ((LayoutCombinationSnapshot) async -> Void)?
+    var onAnalysisLayoutOutcome: ((IntelligentAnalysisLayoutOutcome) -> Void)?
 
     private let service = MultiWindowLayoutService()
     private var panel: NSPanel?
@@ -67,6 +68,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     private var refreshTimer: Timer?
     private var enterHeld = false
     private var previewMode = false
+    private var suggestedLayout = false
     private var dragSplit: UUID?
     private var previewFailure: LayoutWindowOutcome.Status?
     private let captureThumbnail: @MainActor (WindowItem) async -> NSImage?
@@ -156,6 +158,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             return
         }
         previewMode = preview
+        suggestedLayout = false
         #if DEBUG
         previewFailure = nil
         if preview {
@@ -211,6 +214,18 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
         updatePointer()
         if preview { loadPreviewWindows() }
         else { reloadWindows(); DailyActivityReporter.shared.recordActivity() }
+    }
+
+    /// A suggestion opens the existing editor. It never guesses which document
+    /// belongs in a cell and never replaces a layout the user is already editing.
+    @discardableResult
+    func presentSuggestedLayout(_ root: LayoutRegion, preview: Bool = false) -> Bool {
+        guard !isPresented, !isBusy, root.isValid, root.leafIDs.count > 1 else { return false }
+        present(preview: preview)
+        guard isPresented else { return false }
+        draft = MultiWindowLayoutDraft(root: root)
+        suggestedLayout = true
+        return true
     }
 
     func dismiss() {
@@ -469,6 +484,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
         }
         let requested = placements.map { ($0.choice, $0.frame) }
         let expectedTopology = topology
+        let analysisSource: IntelligentAnalysisLayoutOutcome.Source = suggestedLayout ? .suggestion : .tidest
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // Capture the visible cards before hiding the editor. These frames use
         // SwiftUI's top-left panel origin; overlays use AppKit screen coordinates.
@@ -520,6 +536,10 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                         LayoutWindowRestore(choice: $0.choice, frame: $0.choice.window.frame)
                     })
             } else { result = await service.apply(requested, topology: expectedTopology) }
+            if !previewMode {
+                onAnalysisLayoutOutcome?(.combination(result.outcomes, action: .combination,
+                    source: analysisSource, displays: expectedTopology, layoutFrames: draft.root.leaves.map(\.frame)))
+            }
             if undoHistory.recordApplication(result.originals, hasSuccessfulResults: result.outcomes.contains { $0.status.isSuccess }) {
                 undoTopology = expectedTopology
             }
@@ -567,6 +587,10 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             if previewMode {
                 outcomes = requests.map { LayoutWindowOutcome(choice: $0.0, requested: $0.1, actual: $0.1, status: .restored) }
             } else { outcomes = await service.apply(requests, topology: expectedTopology, restoring: true).outcomes }
+            if !previewMode {
+                onAnalysisLayoutOutcome?(.combination(outcomes, action: .undo,
+                    source: .tidest, displays: expectedTopology))
+            }
             undoHistory.recordRestoration(successfulIDs: Set(outcomes.filter { $0.status.isSuccess }.map(\.id)))
             undoAvailable = !undoHistory.originals.isEmpty
             finishOperation()

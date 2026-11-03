@@ -50,6 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var updateObservation: AnyCancellable?
     private var usageWindow: NSWindow?
     private var statisticsWindow: NSWindow?
+    private var analysisWindow: NSWindow?
+    private let analysisStore: IntelligentAnalysisStore
+    private let analysisReports: AnalysisReportCoordinator
+    private var analysisCollector: IntelligentAnalysisCollector?
+    private var analysisObservation: AnyCancellable?
+    private var analysisDailyTimer: Timer?
+    private var pendingAnalysisSuggestion: AnalysisSuggestion?
     private var statusItem: NSStatusItem?
     private var currentGuide: PermissionGuide?
     private var guideOpenedManually = false
@@ -66,10 +73,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.init(permissions: PermissionStore(preview: AppDelegate.isPreviewMode))
     }
 
-    init(permissions: PermissionStore, updateChecker: UpdateChecker? = nil) {
+    init(permissions: PermissionStore, updateChecker: UpdateChecker? = nil,
+         analysisStore: IntelligentAnalysisStore? = nil,
+         analysisReports: AnalysisReportCoordinator? = nil) {
         self.permissions = permissions
         self.providedUpdateChecker = updateChecker
+        let store = analysisStore ?? .shared
+        self.analysisStore = store
+        self.analysisReports = analysisReports ?? (analysisStore == nil ? .shared
+            : AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: false))
         super.init()
+        self.analysisReports.savedLayoutsProvider = { [weak self] in
+            self?.multiLayout.templates.templates.map(\.root) ?? []
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -80,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             aboutWindow?.title = settings.text("关于 Tidest")
             usageWindow?.title = settings.text("使用说明")
             statisticsWindow?.title = settings.text("使用统计")
+            analysisWindow?.title = settings.text("智能分析")
             updateReminder.hide()
             refreshUpdateIndicators()
         }
@@ -107,6 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if arguments.contains("--ui-preview-statistics") {
             showStatistics()
+            return
+        }
+        if arguments.contains("--ui-preview-analysis") {
+            if arguments.contains("--ui-preview-analysis-sample") { seedAnalysisPreview() }
+            showIntelligentAnalysis()
             return
         }
         if arguments.contains("--ui-preview-settings") {
@@ -152,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         #endif
+        startIntelligentAnalysis()
         updateChecker.start()
         // Local input belongs to Tidest's own windows and menus. Record only
         // that an interaction happened; never retain keys or pointer positions.
@@ -252,6 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.items.last?.setAccessibilityIdentifier("screenshotMenuItem")
         addAction(settings.text("使用说明"), #selector(showUsageGuide))
         addAction(settings.text("操作统计"), #selector(showStatistics))
+        addAction(settings.text("智能分析"), #selector(showIntelligentAnalysis))
+        menu.items.last?.setAccessibilityIdentifier("intelligentAnalysisMenuItem")
         menu.addItem(.separator())
         let aboutTitle = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
             .map { settings.text("关于 Tidest %@", $0) } ?? settings.text("关于 Tidest")
@@ -344,6 +369,167 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statisticsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    @objc func showIntelligentAnalysis() {
+        analysisStore.pruneHistory()
+        screenshot.dismiss()
+        switcher.dismiss()
+        quickLayout.dismiss()
+        if !multiLayout.isBusy {
+            multiLayout.dismiss()
+            pendingAnalysisSuggestion = nil
+        }
+        pinnedWindows.cancelInteraction()
+        // Reading the analysis is independent of window-control permission.
+        if analysisWindow == nil {
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: IntelligentAnalysisView.windowSize),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+            window.titlebarAppearsTransparent = true
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentView = NSHostingView(rootView: IntelligentAnalysisView(settings: settings,
+                store: analysisStore, reports: analysisReports,
+                onPreviewSuggestion: { [weak self] suggestion in self?.previewAnalysisSuggestion(suggestion) ?? false }))
+            window.minSize = CGSize(width: 660, height: 520)
+            window.center()
+            analysisWindow = window
+        }
+        analysisWindow?.title = settings.text("智能分析")
+        NSApp.activate()
+        analysisWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func previewAnalysisSuggestion(_ suggestion: AnalysisSuggestion) -> Bool {
+        guard !multiLayout.isPresented, !multiLayout.isBusy else { return false }
+        if !isPreview {
+            permissions.refresh()
+            if !permissions.accessibilityGranted {
+                showGuide()
+                return true // The action was handled by the existing permission guide.
+            }
+        }
+        // The existing editor still lets users choose exact live windows;
+        // application-level observations cannot identify their documents.
+        let region: LayoutRegion
+        switch suggestion.kind {
+        case .sideBySide:
+            region = .split(UUID(), .columns, 0.5, .leaf(UUID()), .leaf(UUID()))
+        case .saveLayout:
+            guard let saved = IntelligentAnalysisLayout.region(for: suggestion.normalizedFrames) else { return false }
+            region = saved
+        }
+        guard multiLayout.presentSuggestedLayout(region, preview: isPreview) else { return false }
+        pendingAnalysisSuggestion = suggestion
+        analysisWindow?.orderOut(nil)
+        return true
+    }
+
+    private func startIntelligentAnalysis() {
+        guard !isPreview, analysisCollector == nil,
+              NSClassFromString("XCTestCase") == nil,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let collector = IntelligentAnalysisCollector()
+        collector.shouldObserveWindowChanges = { [weak self] in
+            guard let self else { return false }
+            return !quickLayout.isApplying && !multiLayout.isBusy && !pinnedWindows.isApplyingLayout
+        }
+        collector.onInterval = { [weak self] application, state, start, end in
+            self?.analysisStore.recordForegroundInterval(application: application, state: state, from: start, to: end)
+        }
+        collector.onTransition = { [weak self] from, to, date in
+            self?.analysisStore.recordTransition(from: from, to: to, at: date)
+        }
+        collector.onWindowObservation = { [weak self] observation in
+            guard let self, observation.geometryChanged,
+                  !quickLayout.isApplying, !multiLayout.isBusy, !pinnedWindows.isApplyingLayout else { return }
+            let frame = observation.normalizedFrame
+            analysisStore.recordObservedWindowChange(AnalysisWindowGeometry(application: observation.application,
+                x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+                displayGroup: 0, isFocused: observation.isFocused), at: observation.observedAt)
+        }
+        collector.onWindowObservationReset = { [weak self] in self?.analysisStore.resetWindowObservation() }
+        collector.onWindowAvailabilityChange = { [weak self] available in
+            self?.analysisStore.windowStatisticsAvailable = available
+        }
+        analysisCollector = collector
+        quickLayout.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
+        multiLayout.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
+        pinnedWindows.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
+        analysisObservation = analysisStore.$privacyRevision.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            // In particular, deletion must discard the pre-deletion checkpoint
+            // before configure can close the previous sampling interval.
+            collector.resetObservationBaseline()
+            collector.configure(enabled: analysisStore.enabled, paused: analysisStore.paused,
+                                excludedBundleIDs: analysisStore.excludedBundleIDs)
+            pendingAnalysisSuggestion = nil
+        }
+        collector.configure(enabled: analysisStore.enabled, paused: analysisStore.paused,
+                            excludedBundleIDs: analysisStore.excludedBundleIDs)
+        analysisReports.checkForDailyReview(now: Date())
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Close the current sampling interval before taking a daily
+                // snapshot, including its portion before midnight.
+                self?.analysisCollector?.checkpoint()
+                self?.analysisReports.checkForDailyReview(now: Date())
+            }
+        }
+        analysisDailyTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func recordAnalysisLayoutOutcome(_ outcome: IntelligentAnalysisLayoutOutcome) {
+        analysisCollector?.refreshWindowBaseline()
+        // Excluding any member excludes the whole operation so its total cannot
+        // reveal activity in an application the user opted out of recording.
+        guard !outcome.windows.contains(where: { analysisStore.excludedBundleIDs.contains($0.bundleIdentifier) }) else { return }
+        let windows = outcome.windows.compactMap { window -> AnalysisWindowGeometry? in
+            guard window.status.isAdjusted, let frame = window.normalizedFrame,
+                  let group = window.displayGroup else { return nil }
+            return AnalysisWindowGeometry(application: AnalysisApplication(bundleIdentifier: window.bundleIdentifier,
+                name: window.name), x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+                displayGroup: group, isFocused: false)
+        }
+        analysisStore.recordLayoutOutcome(AnalysisLayoutOutcome(action: outcome.action.rawValue,
+            source: outcome.source.rawValue, status: outcome.status.rawValue,
+            successfulWindowCount: outcome.successfulWindowCount, failedWindowCount: outcome.failedWindowCount,
+            windows: windows, participants: outcome.windows.map {
+                AnalysisApplication(bundleIdentifier: $0.bundleIdentifier, name: $0.name)
+            }, layoutFrames: outcome.layoutFrames))
+        if outcome.source == .suggestion, outcome.action == .combination,
+           outcome.successfulWindowCount > 0, let suggestion = pendingAnalysisSuggestion {
+            analysisReports.recordFeedback(.accepted, for: suggestion)
+            pendingAnalysisSuggestion = nil
+        }
+    }
+
+    #if DEBUG
+    private func seedAnalysisPreview() {
+        analysisStore.enabled = true
+        let now = Date()
+        let editor = AnalysisApplication(bundleIdentifier: "com.example.editor", name: "Editor")
+        let browser = AnalysisApplication(bundleIdentifier: "com.example.browser", name: "Browser")
+        analysisStore.recordForegroundInterval(application: editor, from: now.addingTimeInterval(-3600), to: now.addingTimeInterval(-1800))
+        analysisStore.recordForegroundInterval(application: browser, state: .idle, from: now.addingTimeInterval(-1800), to: now.addingTimeInterval(-900))
+        for index in 0..<12 {
+            analysisStore.recordTransition(from: index.isMultiple(of: 2) ? editor : browser,
+                to: index.isMultiple(of: 2) ? browser : editor, at: now.addingTimeInterval(Double(index - 12) * 30))
+        }
+        let windows = [
+            AnalysisWindowGeometry(application: editor, x: 0, y: 0, width: 0.58, height: 1, displayGroup: 0, isFocused: false),
+            AnalysisWindowGeometry(application: browser, x: 0.58, y: 0, width: 0.42, height: 1, displayGroup: 0, isFocused: false)
+        ]
+        for _ in 0..<3 {
+            analysisStore.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest",
+                status: "success", successfulWindowCount: 2, failedWindowCount: 0, windows: windows,
+                participants: [editor, browser]), at: now)
+        }
+        analysisStore.windowStatisticsAvailable = true
+        analysisStore.recordObservedWindowChange(windows[0], at: now)
+    }
+    #endif
+
     private func presentGuide(_ guide: PermissionGuide, manuallyOpened: Bool) {
         switcher.dismiss()
         quickLayout.dismiss()
@@ -425,7 +611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 onMultiLayoutShortcutChange: { [weak self] value in self?.changeMultiLayoutShortcut(value) },
                 onPinShortcutChange: { [weak self] value in self?.changePinShortcut(value) },
                 onScreenshotShortcutChange: { [weak self] value in self?.changeScreenshotShortcut(value) },
-                onPinEnabledChange: { [weak self] enabled in self?.setPinningEnabled(enabled) }))
+                onPinEnabledChange: { [weak self] enabled in self?.setPinningEnabled(enabled) },
+                analysisStore: analysisStore, analysisReports: analysisReports))
             window.center()
             settingsWindow = window
         }
@@ -742,7 +929,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 multiLayout.stop()
                 pinnedWindows.stop()
             }
-            if !screenshot.isPresented, !isShowingScreenshotPermission, settingsWindow?.isVisible != true, aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true,
+            if !screenshot.isPresented, !isShowingScreenshotPermission, settingsWindow?.isVisible != true, aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true, analysisWindow?.isVisible != true,
                accessibilityChanged || guideWindow?.isVisible == true,
                currentGuide != .accessibility || guideWindow?.isVisible != true {
                 presentGuide(.accessibility, manuallyOpened: guideOpenedManually)
@@ -858,6 +1045,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             closingWindow.contentView = nil
             statisticsWindow = nil
         }
+        if closingWindow === analysisWindow {
+            closingWindow.contentView = nil
+            analysisWindow = nil
+        }
         if closingWindow === settingsWindow {
             closingWindow.makeFirstResponder(nil)
             setShortcutRecording(false)
@@ -870,6 +1061,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        analysisCollector?.checkpoint()
+        analysisCollector?.stop()
+        analysisCollector = nil
+        analysisObservation?.cancel()
+        analysisObservation = nil
+        analysisDailyTimer?.invalidate()
+        analysisDailyTimer = nil
+        analysisStore.flush()
         updateReminder.hide()
         updateObservation?.cancel()
         if let activityEventMonitor { NSEvent.removeMonitor(activityEventMonitor) }

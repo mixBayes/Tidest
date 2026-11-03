@@ -6,12 +6,14 @@ struct SettingsView: View {
     // Grouped macOS forms already inset each row by 10pt.
     private static let sectionPadding: CGFloat = 2
 
-    private enum SettingsTab { case windows, screenshot, general }
+    private enum SettingsTab { case windows, screenshot, analysis, general }
     private enum ShortcutField { case switching, layout, multiLayout, pinning, screenshot }
 
     @ObservedObject var permissions: PermissionStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var launchAtLogin: LaunchAtLoginStore
+    @ObservedObject var analysisStore: IntelligentAnalysisStore
+    @ObservedObject var analysisReports: AnalysisReportCoordinator
     var onShortcutChange: (WindowShortcut) -> String?
     var onRecordingChange: (Bool) -> Void
     var onLayoutShortcutChange: (WindowShortcut) -> String?
@@ -34,10 +36,14 @@ struct SettingsView: View {
          onMultiLayoutShortcutChange: @escaping (WindowShortcut?) -> String? = { _ in nil },
          onPinShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
          onScreenshotShortcutChange: @escaping (WindowShortcut) -> String? = { _ in nil },
-         onPinEnabledChange: @escaping (Bool) -> Void = { _ in }) {
+         onPinEnabledChange: @escaping (Bool) -> Void = { _ in },
+         analysisStore: IntelligentAnalysisStore? = nil,
+         analysisReports: AnalysisReportCoordinator? = nil) {
         self.permissions = permissions
         self.settings = settings ?? .shared
         self.launchAtLogin = launchAtLogin
+        self.analysisStore = analysisStore ?? .shared
+        self.analysisReports = analysisReports ?? .shared
         self.onShortcutChange = onShortcutChange
         self.onRecordingChange = onRecordingChange
         self.onLayoutShortcutChange = onLayoutShortcutChange
@@ -88,6 +94,8 @@ struct SettingsView: View {
                     .padding(16)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("screenshotSettingsPanel")
+                case .analysis:
+                    AnalysisSettingsView(settings: settings, store: analysisStore, reports: analysisReports)
                 case .general:
                     VStack(alignment: .leading, spacing: 18) {
                         settingsGroup { languageSettings }
@@ -109,7 +117,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .font(.system(size: 13))
-        .frame(width: Self.windowSize.width, height: selectedTab == .windows ? Self.windowSize.height : nil)
+        .frame(width: Self.windowSize.width, height: selectedTab == .windows || selectedTab == .analysis ? Self.windowSize.height : nil)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, settings.locale)
@@ -139,6 +147,7 @@ struct SettingsView: View {
         HStack(spacing: 2) {
             settingsTab(.windows, title: "窗口", identifier: "windowSettingsTab")
             settingsTab(.screenshot, title: "截图", identifier: "screenshotSettingsTab")
+            settingsTab(.analysis, title: "智能分析", identifier: "analysisSettingsTab")
             settingsTab(.general, title: "通用", identifier: "generalSettingsTab")
         }
         .padding(3)
@@ -168,7 +177,7 @@ struct SettingsView: View {
             Text(settings.text(title))
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
-                .frame(width: 80, height: 28)
+                .frame(width: tab == .analysis ? 120 : 80, height: 28)
                 .background {
                     if selected {
                         RoundedRectangle(cornerRadius: 6)
