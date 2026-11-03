@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 struct IntelligentAnalysisView: View {
-    static let windowSize = CGSize(width: 720, height: 640)
+    static let windowSize = CGSize(width: 720, height: 720)
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: IntelligentAnalysisStore
     @ObservedObject var reports: AnalysisReportCoordinator
@@ -25,16 +25,15 @@ struct IntelligentAnalysisView: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let date = Calendar.current.date(byAdding: .day, value: selectedDayOffset, to: context.date) ?? context.date
             let summary = store.daySummary(for: date)
-            let report = reports.review(for: date) ?? reports.localReview(for: date)
+            let localReport = reports.localReview(for: date)
+            let aiReport = reports.review(for: date, languageCode: settings.language.rawValue)
             VStack(spacing: 0) {
-                header(now: context.date)
+                header(date: date)
                 Divider()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        collectionStatus
-                        usageSection(summary)
-                        reviewSection(report, date: date)
-                        suggestionsSection(report)
+                    VStack(alignment: .leading, spacing: 16) {
+                        usageSection(summary, report: localReport)
+                        aiAnalysisSection(aiReport, localReport: localReport, date: date)
                         privacyNote
                     }
                     .padding(22)
@@ -62,40 +61,48 @@ struct IntelligentAnalysisView: View {
         }
     }
 
-    private func header(now: Date) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(settings.text("智能分析")).font(.system(size: 20, weight: .semibold))
-                Text(settings.text("了解使用习惯，少做重复整理"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Picker(settings.text("日期"), selection: $selectedDayOffset) {
-                ForEach((-6...0).reversed(), id: \.self) { offset in
-                    let date = Calendar.current.date(byAdding: .day, value: offset, to: now) ?? now
-                    Text(offset == 0 ? settings.text("今天") : date.formatted(.dateTime.month().day().locale(settings.locale)))
-                        .tag(offset)
-                }
-            }
-            .labelsHidden().frame(width: 120)
-            .accessibilityLabel(settings.text("日期"))
-            .accessibilityIdentifier("analysisDatePicker")
+    private func header(date: Date) -> some View {
+        let formatted = date.formatted(.dateTime.month().day().weekday(.wide).locale(settings.locale))
+        return ZStack(alignment: .trailing) {
+            HStack(spacing: 12) {
+                dayButton(previous: true)
+                Text(formatted).font(.system(size: 19, weight: .semibold))
+                    .frame(minWidth: 190)
+                    .accessibilityIdentifier("analysisSelectedDate")
+                dayButton(previous: false)
+            }.frame(maxWidth: .infinity)
             Button { showsSettings = true } label: { Image(systemName: "gearshape") }
                 .help(settings.text("智能分析设置"))
                 .accessibilityLabel(settings.text("智能分析设置"))
                 .accessibilityIdentifier("analysisSettingsButton")
-        }.padding(.horizontal, 22).padding(.vertical, 16)
+        }
+        .padding(.horizontal, 22).padding(.vertical, 12)
+        .background(.bar)
     }
 
-    private var collectionStatus: some View {
+    private func dayButton(previous: Bool) -> some View {
+        let title = settings.text(previous ? "前一天" : "后一天")
+        return Button {
+            selectedDayOffset += previous ? -1 : 1
+            previewMessage = nil
+        } label: {
+            Image(systemName: previous ? "chevron.left" : "chevron.right")
+        }
+        .disabled(previous ? selectedDayOffset == -6 : selectedDayOffset == 0)
+        .help(title).accessibilityLabel(title)
+        .accessibilityIdentifier(previous ? "analysisPreviousDay" : "analysisNextDay")
+    }
+
+    private var statisticsHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 10) {
+                sectionTitle(selectedDayOffset == 0 ? "今日统计" : "当日统计", icon: "chart.bar.fill", color: .accentColor)
+                Spacer()
                 Label(settings.text(!store.enabled ? "尚未开启统计" : store.paused ? "统计已暂停" : "正在记录使用情况"),
                       systemImage: !store.enabled ? "chart.bar" : store.paused ? "pause.circle" : "circle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(store.isCollecting ? Color.accentColor : .secondary)
                     .accessibilityIdentifier("analysisCollectionStatus")
-                Spacer()
                 if store.enabled {
                     Button(settings.text(store.paused ? "继续统计" : "暂停统计")) { store.paused.toggle() }
                         .accessibilityIdentifier("analysisPauseButton")
@@ -106,7 +113,7 @@ struct IntelligentAnalysisView: View {
                 }
             }
             if !store.enabled {
-                Text(settings.text("开启后，在这台 Mac 上统计应用使用和窗口调整；不会记录输入内容或窗口标题。"))
+                Text(settings.text("开启后，会在这台 Mac 上记录打开过的应用和窗口、应用停留时间、应用切换和窗口调整，不记录输入内容或窗口标题。"))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             if let error = store.storageError {
@@ -114,137 +121,222 @@ struct IntelligentAnalysisView: View {
                     .accessibilityIdentifier("analysisStorageMessage")
             }
         }
-        .padding(14)
-        .background(Color.accentColor.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func usageSection(_ summary: AnalysisDaySummary) -> some View {
-        section(selectedDayOffset == 0 ? "今日使用" : "当日使用") {
-            HStack(alignment: .top, spacing: 28) {
-                metric("应用前台时长", value: summary.observedSeconds > 0 ? duration(summary.foregroundSeconds) : "—", identifier: "analysisForegroundTime")
-                metric("应用切换", value: summary.observedSeconds > 0 ? number(summary.switchCount) : "—", identifier: "analysisSwitchCount")
-                metric("布局调整", value: summary.isEmpty ? "—" : number(adjustedLayoutCount(summary)), identifier: "analysisLayoutCount")
-                metric("窗口变化", value: windowChangeValue(summary), identifier: "analysisWindowChangeCount")
+    private func usageSection(_ summary: AnalysisDaySummary, report: AnalysisDailyReport) -> some View {
+        let applications = summary.applications.filter { $0.foregroundSeconds >= 10 }
+            .sorted { $0.foregroundSeconds > $1.foregroundSeconds }
+        let states: [(AnalysisObservationState, String)] = [(.idle, "未操作电脑"), (.locked, "锁屏"), (.sleeping, "休眠")]
+            .filter { summary.stateSeconds[$0.0.rawValue, default: 0] >= 10 }
+        let patterns = report.observations.filter { fact in
+            switch fact.kind {
+            case .dominantApplication, .distributedUse, .switchingPeriod, .recurringCombination, .repeatedLayout, .stableLayout:
+                true
+            case .applicationSwitching:
+                fact.count >= 8 && !report.observations.contains { $0.kind == .recurringCombination && $0.applications == fact.applications }
+            default: false
             }
-            Text(settings.text("前台停留包含阅读和等待，不代表有效工作时间。布局调整只计实际结果，快捷键次数见“操作统计”。"))
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if selectedDayOffset == 0 && store.enabled && !store.windowStatisticsAvailable {
-                Text(settings.text("当前无法记录窗口变化，应用使用统计仍可继续。"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("analysisWindowAvailability")
-            }
-            if summary.applications.isEmpty {
-                emptyState("还没有应用使用记录", detail: "统计开始后，使用一会儿电脑再来查看。")
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(summary.applications.sorted { $0.foregroundSeconds > $1.foregroundSeconds }.prefix(8)) { usage in
-                        HStack {
-                            Text(usage.application.name).lineLimit(1)
-                            Spacer()
-                            Text(duration(usage.foregroundSeconds)).monospacedDigit().foregroundStyle(.secondary)
-                        }
+        }
+        return VStack(alignment: .leading, spacing: 20) {
+            statisticsHeader
+            VStack(alignment: .leading, spacing: 4) {
+                Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 7) {
+                    GridRow {
+                        overviewHeading("打开过的应用")
+                        overviewHeading("打开过的窗口")
+                        overviewHeading("最多同时打开应用")
+                        overviewHeading("最多同时打开窗口")
                     }
-                }.padding(.top, 4)
-            }
-            if !summary.stateSeconds.isEmpty {
-                Divider()
-                let states: [(AnalysisObservationState, String)] = [(.idle, "无输入活动"), (.locked, "锁屏"), (.sleeping, "休眠"), (.unavailable, "未能采集")]
-                HStack(spacing: 18) {
-                    ForEach(states, id: \.0.rawValue) { state, title in
-                        let seconds = summary.stateSeconds[state.rawValue]
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(settings.text(title)).font(.system(size: 10)).foregroundStyle(.secondary)
-                            Text(seconds.map(duration) ?? "—").font(.system(size: 12)).monospacedDigit()
-                        }
+                    GridRow {
+                        overviewValue(optionalCount(summary.openStatistics?.applicationCount), id: "analysisOpenedApplicationCount", prominent: true)
+                        overviewValue(optionalCount(summary.openStatistics?.windowCount), id: "analysisOpenedWindowCount", prominent: true)
+                        overviewValue(optionalCount(summary.openStatistics?.peakApplicationCount), id: "analysisPeakApplicationCount", prominent: true)
+                        overviewValue(optionalCount(summary.openStatistics?.peakWindowCount), id: "analysisPeakWindowCount", prominent: true)
                     }
-                    Spacer(minLength: 0)
+                    GridRow { Color.clear.frame(height: 7).gridCellColumns(4).accessibilityHidden(true) }
+                    GridRow {
+                        overviewHeading("统计时长")
+                        overviewHeading("应用切换")
+                        overviewHeading("Tidest 调整次数")
+                        overviewHeading("窗口移动和调整大小")
+                    }
+                    GridRow {
+                        overviewValue(summary.observedSeconds > 0 ? duration(summary.foregroundSeconds) : "—", id: "analysisForegroundTime")
+                        overviewValue(summary.observedSeconds > 0 ? count(summary.switchCount) : "—", id: "analysisSwitchCount")
+                        overviewValue(summary.isEmpty ? "—" : count(adjustedLayoutCount(summary)), id: "analysisLayoutCount")
+                        overviewValue(windowChangeValue(summary), id: "analysisWindowChangeCount")
+                    }
                 }
-                Text(settings.text("无输入活动可能是在阅读或开会；“—”表示没有可用记录。"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                .padding(.vertical, 5)
             }
+            Divider()
+            AnalysisActivityChart(summary: summary, settings: settings)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                tableHeading("应用明细")
+                if applications.isEmpty {
+                    Text(settings.text("还没有可显示的应用记录"))
+                        .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+                } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24, alignment: .leading), count: 2),
+                              alignment: .leading, spacing: 0) {
+                        ForEach(applications) { usage in
+                            tableRow(usage.application.displayName, duration(usage.foregroundSeconds), id: "analysisApp-" + usage.id)
+                        }
+                    }
+                }
+            }
+            if !states.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    tableHeading("电脑状态")
+                    HStack(alignment: .firstTextBaseline, spacing: 20) {
+                        ForEach(states, id: \.0.rawValue) { state, title in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(settings.text(title)).foregroundStyle(.secondary)
+                                Text(duration(summary.stateSeconds[state.rawValue, default: 0]))
+                                    .monospacedDigit()
+                                    .accessibilityIdentifier("analysisState-" + state.rawValue)
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(settings.text("统计摘要")).font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 5) {
+                    if patterns.isEmpty {
+                        Text(settings.text("还没有可显示的统计摘要")).foregroundStyle(.secondary)
+                    }
+                    ForEach(patterns) { observation in Text(observation.text(using: settings)) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.accessibilityElement(children: .contain)
+             .accessibilityIdentifier("analysisLocalSummary")
+        }
+        .padding(18)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.09)) }
+    }
+
+    private func tableHeading(_ key: String) -> some View {
+        Text(settings.text(key)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.bottom, 4)
+    }
+
+    private func overviewHeading(_ key: String) -> some View {
+        Text(settings.text(key)).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func overviewValue(_ value: String, id: String, prominent: Bool = false) -> some View {
+        Text(value).font(.system(size: prominent ? 25 : 14, weight: .medium)).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier(id)
+    }
+
+    private func tableRow(_ title: String, _ value: String, id: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).lineLimit(2)
+                Spacer(minLength: 0)
+                Text(value).monospacedDigit().fixedSize().accessibilityIdentifier(id)
+            }.padding(.vertical, 5)
+            Divider()
         }
     }
 
-    private func reviewSection(_ report: AnalysisDailyReport, date: Date) -> some View {
-        section("每日回顾") {
+    private func optionalCount(_ value: Int?) -> String { value.map { $0.formatted(.number.locale(settings.locale)) } ?? "—" }
+
+    private func aiAnalysisSection(_ report: AnalysisDailyReport?, localReport: AnalysisDailyReport, date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(settings.text(report.source == .cloud ? "云端分析" : "本机统计回顾"),
-                      systemImage: report.source == .cloud ? "cloud" : "desktopcomputer")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                sectionTitle("AI 分析", icon: "sparkles", color: .indigo)
                 Spacer()
                 if reports.isGenerating {
                     ProgressView().controlSize(.small)
                     Text(settings.text("正在生成回顾…")).font(.system(size: 12)).foregroundStyle(.secondary)
                 } else {
-                    Button(settings.text("生成回顾")) { reports.generate(for: date) }
-                        .disabled(!reports.cloudEnabled || !store.enabled)
+                    Button(settings.text(report == nil ? "生成回顾" : "重新生成")) {
+                        reports.generate(for: date, languageCode: settings.language.rawValue)
+                    }
+                        .disabled(!reports.canGenerateReview)
                         .accessibilityIdentifier("analysisGenerateReview")
                 }
             }
-            if report.observations.isEmpty {
-                emptyState("还没有足够的数据生成回顾", detail: "有了使用记录后，这里会显示主要应用和反复出现的使用模式。")
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(report.observations) { observation in
-                        Text(observation.text(using: settings))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            if let report {
+                let analysis = report.analysisTexts(using: settings)
+                if !analysis.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(analysis.enumerated()), id: \.offset) { _, text in
+                            Text(text).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.accessibilityIdentifier("analysisReviewUsageState")
                 }
+            } else if !reports.isGenerating {
+                Text(settings.text("尚未生成 AI 分析")).font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            if !reports.cloudEnabled && report.source == .local {
-                Text(settings.text("当前只显示本机统计。需要云端分析时，可在智能分析设置中单独开启。"))
+            if let prerequisite = reports.generationPrerequisiteKey {
+                Text(settings.text(prerequisite))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if let message = reports.messageKey {
                 Text(settings.text(message)).font(.system(size: 12)).foregroundStyle(.secondary)
                     .accessibilityIdentifier("analysisReviewMessage")
             }
+            let suggestionReport = report ?? localReport
+            if !suggestionReport.suggestions.isEmpty {
+                Divider()
+                suggestionsSection(suggestionReport)
+            }
         }
+        .padding(16)
+        .background(Color.indigo.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.indigo.opacity(0.16)) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("analysisAIReview")
     }
 
     private func suggestionsSection(_ report: AnalysisDailyReport) -> some View {
-        section("布局建议") {
-            if report.suggestions.isEmpty {
-                emptyState("暂时没有布局建议", detail: "只有发现重复出现的模式时才会建议，不会为了凑数推荐。")
-            } else {
-                ForEach(report.suggestions) { suggestion in
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 14) {
-                            layoutPreview(suggestion.normalizedFrames.isEmpty && suggestion.kind == .sideBySide
-                                ? [CGRect(x: 0, y: 0, width: 0.5, height: 1), CGRect(x: 0.5, y: 0, width: 0.5, height: 1)]
-                                : suggestion.normalizedFrames)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(settings.text(suggestion.titleKey)).font(.system(size: 13, weight: .semibold))
-                                Text(suggestion.applications.map(\.name).joined(separator: " · "))
-                                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                                Text(settings.text(suggestion.reasonKey)).font(.system(size: 12)).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(settings.text(report.source == .local ? "本机布局建议" : "建议")).font(.system(size: 13, weight: .semibold))
+            ForEach(report.suggestions) { suggestion in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 14) {
+                        layoutPreview(suggestion.normalizedFrames.isEmpty && suggestion.kind == .sideBySide
+                            ? [CGRect(x: 0, y: 0, width: 0.5, height: 1), CGRect(x: 0.5, y: 0, width: 0.5, height: 1)]
+                            : suggestion.normalizedFrames)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(settings.text(suggestion.titleKey)).font(.system(size: 13, weight: .semibold))
+                            Text(suggestion.applications.map(\.displayName).joined(separator: " · "))
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text(settings.text(suggestion.reasonKey)).font(.system(size: 12)).foregroundStyle(.secondary)
                         }
-                        HStack(spacing: 10) {
-                            Button(settings.text("预览布局")) {
-                                previewMessage = onPreviewSuggestion(suggestion) ? nil : "请先关闭正在编辑的布局后再试。"
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .accessibilityIdentifier("analysisPreviewSuggestion")
-                            Button(settings.text("忽略")) { reports.recordFeedback(.ignored, for: suggestion) }
-                            Button(settings.text("不适用")) { reports.recordFeedback(.notApplicable, for: suggestion) }
-                            Spacer()
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 10) {
+                        Button(settings.text("预览布局")) {
+                            previewMessage = onPreviewSuggestion(suggestion) ? nil : "请先完成或取消当前的窗口排列，再打开新预览。"
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(settings.text("建议依据")).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                            ForEach(report.observations.filter { suggestion.evidenceIDs.contains($0.id) }) { evidence in
-                                Text(evidence.text(using: settings)).font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("analysisPreviewSuggestion")
+                        Button(settings.text("7 天内不再提醒")) { reports.recordFeedback(.ignored, for: suggestion) }
+                        Button(settings.text("90 天内不再提醒")) { reports.recordFeedback(.notApplicable, for: suggestion) }
+                        Spacer()
+                    }
+                    DisclosureGroup(settings.text("推荐原因")) {
+                        ForEach(report.observations.filter { suggestion.evidenceIDs.contains($0.id) }) { evidence in
+                            Text(evidence.text(using: settings)).font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .padding(12)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 }
-                Text(settings.text("先选择要排列的窗口，再确认应用。预览不会移动窗口，也不会覆盖已保存的布局。"))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                .padding(12)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             }
+            Text(settings.text("预览后选择窗口，确认后才会调整。"))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
             if let previewMessage {
                 Text(settings.text(previewMessage)).font(.system(size: 12)).foregroundStyle(.secondary)
             }
@@ -252,31 +344,17 @@ struct IntelligentAnalysisView: View {
     }
 
     private var privacyNote: some View {
-        Label(settings.text("统计保存在本机；输入内容、窗口标题、网址和截图不会用于分析。"), systemImage: "lock")
+        Label(settings.text("统计保存在这台 Mac；开启模型分析后，会向所选服务发送必要的使用汇总。"), systemImage: "lock")
             .font(.system(size: 11)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(settings.text(title)).font(.system(size: 15, weight: .semibold))
-            content()
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func metric(_ title: String, value: String, identifier: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(settings.text(title)).font(.system(size: 11)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 25, weight: .medium, design: .rounded)).monospacedDigit()
-                .accessibilityIdentifier(identifier)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func emptyState(_ title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(settings.text(title)).font(.system(size: 12))
-            Text(settings.text(detail)).font(.system(size: 11)).foregroundStyle(.secondary)
-        }.padding(.vertical, 6)
+    private func sectionTitle(_ key: String, icon: String, color: Color) -> some View {
+        Label {
+            Text(settings.text(key)).font(.system(size: 16, weight: .semibold))
+        } icon: {
+            Image(systemName: icon).foregroundStyle(color)
+        }
     }
 
     private func layoutPreview(_ frames: [CGRect]) -> some View {
@@ -294,10 +372,10 @@ struct IntelligentAnalysisView: View {
     }
 
     private func duration(_ seconds: TimeInterval) -> String { AnalysisDisplayFormatting.duration(seconds, locale: settings.locale) }
-    private func number(_ value: Int) -> String { value.formatted(.number.locale(settings.locale)) }
+    private func count(_ value: Int) -> String { settings.text("%@ 次", value.formatted(.number.locale(settings.locale))) }
     private func windowChangeValue(_ summary: AnalysisDaySummary) -> String {
-        if summary.observedWindowChangeCount > 0 { return number(summary.observedWindowChangeCount) }
-        return selectedDayOffset == 0 && store.windowStatisticsAvailable && !summary.isEmpty ? number(0) : "—"
+        if summary.observedWindowChangeCount > 0 { return count(summary.observedWindowChangeCount) }
+        return selectedDayOffset == 0 && store.windowStatisticsAvailable && !summary.isEmpty ? count(0) : "—"
     }
     private func adjustedLayoutCount(_ summary: AnalysisDaySummary) -> Int {
         summary.layouts.filter { $0.action != "undo" && $0.successfulWindowCount > 0 }.reduce(0) { $0 + $1.count }
@@ -305,15 +383,23 @@ struct IntelligentAnalysisView: View {
 }
 
 nonisolated enum AnalysisDisplayFormatting {
+    static func list(_ items: [String], locale: Locale) -> String {
+        let formatter = ListFormatter()
+        formatter.locale = locale
+        return formatter.string(from: items) ?? items.joined(separator: ", ")
+    }
+
     static func duration(_ seconds: TimeInterval, locale: Locale) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "—" }
         let formatter = DateComponentsFormatter()
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = locale
         formatter.calendar = calendar
-        formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : seconds >= 60 ? [.minute] : [.second]
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: seconds) ?? "—"
+        formatter.allowedUnits = [.minute]
+        formatter.unitsStyle = .full
+        if seconds > 0 && seconds < 60 {
+            return formatter.string(from: 60).map { "< " + $0 } ?? "—"
+        }
+        return formatter.string(from: floor(seconds / 60) * 60) ?? "—"
     }
 }

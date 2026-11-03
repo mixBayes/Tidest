@@ -6,9 +6,12 @@ struct AnalysisSettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: IntelligentAnalysisStore
     @ObservedObject var reports: AnalysisReportCoordinator
+    @State private var provider = AnalysisAPIProvider.openAI
     @State private var endpoint = ""
     @State private var model = ""
     @State private var apiKey = ""
+    @State private var hasStoredKey = false
+    @State private var keyLookupMessage: String?
     @State private var message: String?
     @State private var confirmsDeletion = false
     @State private var applicationChoices: [AnalysisApplication] = []
@@ -19,7 +22,7 @@ struct AnalysisSettingsView: View {
                 settingsGroup("使用统计") {
                     Toggle(settings.text("记录使用情况"), isOn: $store.enabled)
                         .accessibilityIdentifier("analysisStatisticsToggle")
-                    Text(settings.text("仅记录应用名称、前台时长、切换和窗口位置尺寸，不记录输入内容或窗口标题。"))
+                    Text(settings.text("记录打开过的应用和窗口、应用停留时间、应用切换和窗口调整，每半小时汇总，不记录输入内容或窗口标题。"))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     if store.enabled {
                         Toggle(settings.text("暂停统计"), isOn: $store.paused)
@@ -27,26 +30,27 @@ struct AnalysisSettingsView: View {
                     }
                     excludedApplications
                 }
-                settingsGroup("云端分析") {
-                    Text(settings.text("开启后，将应用使用汇总、模式依据和候选布局发送到你配置的服务，用于生成每日回顾。"))
+                settingsGroup("模型分析") {
+                    Text(settings.text("开启后，会将应用统计和已发现的使用模式发送给所选服务，用于生成回顾和建议。"))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
-                    Text(settings.text("不发送输入内容、窗口标题、网址、截图或原始操作记录。"))
+                    Text(settings.text("不发送输入内容、窗口标题、网址或截图。"))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                    Toggle(settings.text("使用云端分析"), isOn: $reports.cloudEnabled)
-                        .accessibilityIdentifier("analysisCloudToggle")
-                    Text(settings.text("每日回顾在 Tidest 运行时生成；退出或休眠后，下次运行再检查。"))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                    Divider()
+                    Picker(settings.text("模型服务"), selection: $provider) {
+                        ForEach(AnalysisAPIProvider.allCases, id: \.self) { option in
+                            Text(option.displayName).tag(option)
+                        }
+                    }
+                    .accessibilityIdentifier("analysisProviderPicker")
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(settings.text("API 地址")).font(.system(size: 12, weight: .medium))
-                        TextField("https://example.com/v1/chat/completions", text: $endpoint)
+                        Text(settings.text("服务地址")).font(.system(size: 12, weight: .medium))
+                        TextField(provider.defaultBaseURL, text: $endpoint)
                             .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel(settings.text("API 地址"))
+                            .accessibilityLabel(settings.text("服务地址"))
                             .accessibilityIdentifier("analysisEndpointField")
-                        Text(settings.text("填写兼容 Chat Completions 的完整 HTTPS 地址。"))
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
-                        Text(settings.text("服务需支持按指定格式返回结果（Structured Outputs）。"))
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                        if endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == provider.defaultBaseURL {
+                            Text(settings.text("已填入官方地址，通常无需修改。"))
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(settings.text("模型名称")).font(.system(size: 12, weight: .medium))
@@ -59,40 +63,85 @@ struct AnalysisSettingsView: View {
                         HStack {
                             Text(settings.text("API 密钥")).font(.system(size: 12, weight: .medium))
                             Spacer()
-                            if reports.hasAPIKey {
-                                Text(settings.text("已保存在钥匙串")).font(.system(size: 10)).foregroundStyle(.secondary)
+                            if hasStoredKey {
+                                Text(settings.text("已保存")).font(.system(size: 10)).foregroundStyle(.secondary)
                             }
                         }
-                        SecureField(settings.text(reports.hasAPIKey ? "留空保留当前密钥" : "填写 API 密钥"), text: $apiKey)
+                        SecureField(settings.text(hasStoredKey ? "不修改密钥时可留空" : "粘贴 API 密钥"), text: $apiKey)
                             .textFieldStyle(.roundedBorder)
                             .accessibilityLabel(settings.text("API 密钥"))
                             .accessibilityIdentifier("analysisAPIKeyField")
-                        Text(settings.text("密钥只保存在 macOS 钥匙串，不写入统计文件。更换服务地址时请重新填写。"))
+                        Text(settings.text("密钥保存在这台 Mac 上。更换服务地址后需重新填写。"))
                             .font(.system(size: 10)).foregroundStyle(.secondary)
+                        if let keyLookupMessage {
+                            Text(settings.text(keyLookupMessage)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }
                     HStack {
-                        Button(settings.text("保存模型设置"), action: saveConfiguration)
+                        Button(settings.text("保存设置"), action: saveConfiguration)
                             .accessibilityIdentifier("analysisSaveConfiguration")
-                        if reports.hasAPIKey {
+                        Button(settings.text(reports.isTestingConnection ? "正在测试…" : "测试连接")) {
+                            message = nil
+                            reports.testConnection(provider: provider, baseURL: endpoint, model: model, apiKey: apiKey)
+                        }
+                        .disabled(reports.isTestingConnection)
+                        .accessibilityIdentifier("analysisTestConnection")
+                        if hasStoredKey && !hasUnsavedChanges {
                             Button(settings.text("移除密钥")) {
                                 reports.removeAPIKey()
                                 apiKey = ""
-                                message = nil
+                                refreshStoredKey()
+                                message = "API 密钥已移除。"
                             }
                             .accessibilityIdentifier("analysisRemoveAPIKey")
                         }
                         Spacer()
                     }
+                    if hasUnsavedChanges {
+                        Text(settings.text("修改尚未保存，当前仍使用上次保存的设置。"))
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("analysisSavedConfigurationStatus")
+                    }
+                    Text(settings.text("连接测试仅发送示例，不发送使用记录。"))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
                     if let message {
                         Text(settings.text(message)).font(.system(size: 11)).foregroundStyle(.secondary)
                             .accessibilityIdentifier("analysisConfigurationMessage")
                     }
-                    if let reportMessage = reports.messageKey {
+                    if let connectionMessage = reports.connectionMessageKey {
+                        Text(settings.text(connectionMessage)).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("analysisConnectionMessage")
+                    }
+                    if let reportMessage = reports.messageKey, !hasUnsavedChanges {
                         Text(settings.text(reportMessage)).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
+                    Divider()
+                    Toggle(settings.text("使用这个模型生成回顾"), isOn: Binding(
+                        get: { reports.cloudEnabled },
+                        set: { reports.setAnalysisEnabled($0) }))
+                        // Stopping analysis is always available, including
+                        // while an unfinished model configuration is on screen.
+                        .disabled(!reports.cloudEnabled && (!reports.isConfigured || hasUnsavedChanges))
+                        .accessibilityIdentifier("analysisModelToggle")
+                    if reports.isConfigured {
+                        Text(settings.text(reports.cloudEnabled ? "当前使用：%@ · %@" : "已配置：%@ · %@",
+                                           reports.provider.displayName, reports.model))
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("analysisActiveModel")
+                    } else {
+                        Text(settings.text("填写模型名称和 API 密钥并保存后，即可开启。"))
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("analysisModelSetupHint")
+                    }
+                    if !store.isCollecting {
+                        Text(settings.text(store.enabled ? "请先取消“暂停统计”。" : "请先开启“记录使用情况”。"))
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    Text(settings.text("每天结束后，Tidest 会在运行时生成回顾；当天也可以手动生成。"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 settingsGroup("历史数据") {
-                    Text(settings.text("分时统计保留 30 天，每日汇总与回顾保留 90 天。"))
+                    Text(settings.text("详细时段记录保留 30 天，按天统计和回顾保留 90 天。"))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     if confirmsDeletion {
                         Text(settings.text("删除这台 Mac 上的智能分析历史？此操作无法撤销，不影响窗口布局和操作统计。"))
@@ -124,10 +173,18 @@ struct AnalysisSettingsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("analysisSettingsPanel")
         .onAppear {
-            endpoint = reports.endpoint
-            model = reports.model
+            provider = reports.provider
+            loadConfiguration(for: reports.provider)
             refreshApplicationChoices()
         }
+        .onChange(of: provider) { _, selected in loadConfiguration(for: selected) }
+        .onChange(of: endpoint) { _, _ in
+            reports.cancelConnectionTest()
+            refreshStoredKey()
+        }
+        .onChange(of: model) { _, _ in reports.cancelConnectionTest() }
+        .onChange(of: apiKey) { _, _ in reports.cancelConnectionTest() }
+        .onDisappear { reports.cancelConnectionTest() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
             refreshApplicationChoices()
         }
@@ -141,7 +198,7 @@ struct AnalysisSettingsView: View {
                 Spacer()
                 Menu(settings.text("添加应用")) {
                     ForEach(applicationChoices.filter { !store.excludedBundleIDs.contains($0.bundleIdentifier) }, id: \.bundleIdentifier) { application in
-                        Button(application.name) {
+                        Button(application.displayName) {
                             store.excludedBundleIDs.insert(application.bundleIdentifier)
                         }
                     }
@@ -183,15 +240,47 @@ struct AnalysisSettingsView: View {
 
     private func saveConfiguration() {
         do {
-            try reports.saveConfiguration(endpoint: endpoint, model: model, apiKey: apiKey)
+            try reports.saveConfiguration(provider: provider, baseURL: endpoint, model: model, apiKey: apiKey)
             apiKey = ""
-            endpoint = reports.endpoint
+            endpoint = reports.baseURL
             model = reports.model
+            refreshStoredKey()
             message = "模型设置已保存。"
         } catch let error as AnalysisReportError {
             message = error.messageKey
         } catch {
             message = "模型设置未能保存，请重试。"
+        }
+    }
+
+    private var hasUnsavedChanges: Bool {
+        provider != reports.provider
+            || endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != reports.baseURL
+            || model.trimmingCharacters(in: .whitespacesAndNewlines) != reports.model
+            || !apiKey.isEmpty
+    }
+
+    private func loadConfiguration(for selected: AnalysisAPIProvider) {
+        reports.cancelConnectionTest()
+        let configuration = reports.configuration(for: selected)
+        endpoint = configuration.baseURL
+        model = configuration.model
+        apiKey = ""
+        message = nil
+        refreshStoredKey()
+    }
+
+    private func refreshStoredKey() {
+        do {
+            hasStoredKey = try reports.hasStoredAPIKey(provider: provider, baseURL: endpoint)
+            keyLookupMessage = nil
+        } catch let error as AnalysisReportError {
+            hasStoredKey = false
+            // Partial addresses while typing are validated by Save/Test.
+            keyLookupMessage = error == .invalidEndpoint ? nil : error.messageKey
+        } catch {
+            hasStoredKey = false
+            keyLookupMessage = AnalysisReportError.keychainUnavailable.messageKey
         }
     }
 
@@ -209,7 +298,7 @@ struct AnalysisSettingsView: View {
     }
 
     private func applicationName(for identifier: String) -> String {
-        if let app = applicationChoices.first(where: { $0.bundleIdentifier == identifier }) { return app.name }
+        if let app = applicationChoices.first(where: { $0.bundleIdentifier == identifier }) { return app.displayName }
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
             let name = FileManager.default.displayName(atPath: url.path)
             return name.hasSuffix(".app") ? String(name.dropLast(4)) : name

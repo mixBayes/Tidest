@@ -120,13 +120,38 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         store.enabled = true
         store.recordLayoutOutcome(outcome(), at: date)
         store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "partial", successfulWindowCount: 1, failedWindowCount: 0), at: date)
-        store.recordObservedWindowChange(geometry(editor), at: date)
+        store.recordObservedWindowChange(for: editor, at: date)
         let day = store.daySummary(for: date)
         XCTAssertEqual(day.layoutCount, 2)
         XCTAssertEqual(day.observedWindowChangeCount, 1)
         XCTAssertEqual(day.layouts.first { $0.action == "windowChange" }?.source, "observed")
         XCTAssertEqual(day.buckets.first?.layoutCount, 2)
         XCTAssertEqual(day.buckets.first?.windowChangeCount, 1)
+    }
+
+    func testWindowChangeCountsWithoutGeometrySurviveRestartAndRespectExclusion() throws {
+        let (defaults, suite, url) = persistence()
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let date = instant("2026-11-03T04:00:00Z")
+        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        store.enabled = true
+        store.recordObservedWindowChange(for: editor, at: date)
+        store.recordObservedWindowChange(for: editor, at: date)
+        store.recordObservedWindowChange(for: browser, at: date)
+        store.flush()
+
+        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        XCTAssertEqual(restarted.daySummary(for: date).observedWindowChangeCount, 3)
+        XCTAssertTrue(restarted.daySummary(for: date).layouts.allSatisfy { $0.windows.isEmpty })
+        restarted.excludedBundleIDs = [editor.bundleIdentifier]
+        restarted.recordObservedWindowChange(for: editor, at: date)
+        let day = restarted.daySummary(for: date)
+        XCTAssertEqual(day.observedWindowChangeCount, 1)
+        XCTAssertEqual(day.buckets.first?.windowChangeCount, 1)
+        XCTAssertEqual(day.layouts.first?.participants, [browser])
+        restarted.paused = true
+        restarted.recordObservedWindowChange(for: browser, at: date)
+        XCTAssertEqual(restarted.daySummary(for: date).observedWindowChangeCount, 1)
     }
 
     func testExclusionRemovesFailedActionsWithoutGeometryAndPreservesOtherAppsAfterRestart() throws {
@@ -265,7 +290,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: date.addingTimeInterval(60))
-        store.recordObservedWindowChange(geometry(editor), at: date)
+        store.recordObservedWindowChange(for: editor, at: date)
         store.flush()
         let saved = try String(contentsOf: url, encoding: .utf8)
         for forbidden in ["sessionWindowID", "captureID", "title", "path", "urls", "screenshot", "keyCode"] {
@@ -307,8 +332,8 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let store = makeStore(now: date)
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: Date(timeIntervalSince1970: .infinity))
-        store.recordObservedWindowChange(AnalysisWindowGeometry(application: editor, x: .greatestFiniteMagnitude, y: 0,
-            width: 0.5, height: 1, displayGroup: 0, isFocused: true), at: date)
+        store.recordLayoutOutcome(outcome(windows: [AnalysisWindowGeometry(application: editor, x: .greatestFiniteMagnitude, y: 0,
+            width: 0.5, height: 1, displayGroup: 0, isFocused: true)]), at: date)
         XCTAssertTrue(store.daySummary(for: date).isEmpty)
     }
 

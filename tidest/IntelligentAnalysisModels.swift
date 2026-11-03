@@ -1,12 +1,24 @@
+import AppKit
 import Foundation
 
 // These values are the entire statistics boundary. Window titles, saved reopen
-// targets, screenshots and transient window identities never enter this model.
+// targets and screenshots never enter this model. Opaque window hashes used
+// for local counting are never included in model-service requests.
 nonisolated struct AnalysisApplication: Codable, Equatable, Hashable, Sendable {
     let bundleIdentifier: String
     let name: String
 
     var isValid: Bool { !bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    @MainActor var displayName: String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return name }
+        let fileName = FileManager.default.displayName(atPath: url.path)
+        let fullName = fileName.hasSuffix(".app") ? String(fileName.dropLast(4)) : fileName
+        // Some apps publish an abbreviated name (Code) while their installed
+        // app has the familiar full name (Visual Studio Code). Keep localized
+        // names when the filename is a different name rather than an expansion.
+        return fullName.count > name.count && fullName.localizedCaseInsensitiveContains(name) ? fullName : name
+    }
 }
 
 nonisolated enum AnalysisObservationState: String, Codable, CaseIterable, Sendable {
@@ -137,6 +149,9 @@ nonisolated struct AnalysisDaySummary: Codable, Equatable, Identifiable, Sendabl
     var patterns: [AnalysisLayoutPattern] = []
     var stateSeconds: [String: TimeInterval] = [:]
     var buckets: [AnalysisTimeBucket] = []
+    // Optional so earlier archives keep “not collected” distinct from zero.
+    var openStatistics: AnalysisOpenStatistics? = nil
+    var openPeriods: [AnalysisOpenPeriod]? = nil
     var id: String { dateKey }
     var foregroundSeconds: TimeInterval { applications.reduce(0) { $0 + $1.foregroundSeconds } }
     var switchCount: Int { transitions.reduce(0) { $0 + $1.count } }
@@ -146,5 +161,5 @@ nonisolated struct AnalysisDaySummary: Codable, Equatable, Identifiable, Sendabl
         stateSeconds[AnalysisObservationState.foreground.rawValue, default: 0]
             + stateSeconds[AnalysisObservationState.idle.rawValue, default: 0]
     }
-    var isEmpty: Bool { stateSeconds.isEmpty && transitions.isEmpty && layouts.isEmpty && patterns.isEmpty }
+    var isEmpty: Bool { stateSeconds.isEmpty && transitions.isEmpty && layouts.isEmpty && patterns.isEmpty && openStatistics == nil }
 }

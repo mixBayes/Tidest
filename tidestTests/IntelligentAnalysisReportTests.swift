@@ -10,6 +10,14 @@ final class IntelligentAnalysisReportTests: XCTestCase {
     private let appB = AnalysisApplication(bundleIdentifier: "example.browser", name: "Browser")
     private var date: Date { Date(timeIntervalSince1970: 1_793_664_000) }
 
+    func testDurationsKeepMinuteUnitsAcrossDisplayThresholds() {
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(AnalysisDisplayFormatting.duration(0, locale: locale), "0 minutes")
+        XCTAssertEqual(AnalysisDisplayFormatting.duration(59, locale: locale), "< 1 minute")
+        XCTAssertEqual(AnalysisDisplayFormatting.duration(60, locale: locale), "1 minute")
+        XCTAssertEqual(AnalysisDisplayFormatting.duration(5539, locale: locale), "92 minutes")
+    }
+
     func testRepeatedActualCombinationProducesSaveCandidateWithoutInventingDwellTime() {
         var summary = AnalysisDaySummary(dateKey: "2026-11-03", date: date)
         summary.layouts = [layout(source: "tidest", count: 3)]
@@ -175,7 +183,7 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
         let userJSON = try XCTUnwrap(messages.last?["content"] as? String)
         let input = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(userJSON.utf8)) as? [String: Any])
-        XCTAssertEqual(Set(input.keys), ["date", "observations", "suggestions"])
+        XCTAssertEqual(Set(input.keys), ["date", "language", "observations", "suggestions"])
         for forbidden in ["normalizedFrames", "layoutFrames", "inputFingerprint", "windows", "displayGroup", "captureID", "title", "url", "path", "x", "width"] {
             XCTAssertFalse(userJSON.contains("\"\(forbidden)\""), forbidden)
         }
@@ -198,7 +206,6 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         for selection: [String: Any] in [
             ["observation_ids": ["invented"], "suggestion_ids": []],
             ["observation_ids": ["fact", "fact"], "suggestion_ids": []],
-            ["observation_ids": ["other"], "suggestion_ids": ["candidate"]],
             ["observation_ids": ["fact"], "suggestion_ids": ["invented"]],
             ["observation_ids": ["fact"], "suggestion_ids": [], "summary": "You completed a project"]
         ] {
@@ -219,8 +226,9 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         XCTAssertTrue(coordinator.hasAPIKey)
         try coordinator.saveConfiguration(endpoint: "https://different.example/v1/chat/completions", model: configuration.model, apiKey: "")
         XCTAssertFalse(coordinator.hasAPIKey)
-        XCTAssertEqual(try credentials.read(endpoint: configuration.endpoint), "test-key")
-        coordinator.cloudEnabled = true
+        XCTAssertEqual(try credentials.read(endpoint: configuration.credentialScope), "test-key")
+        XCTAssertNil(try credentials.read(endpoint: configuration.endpoint), "New credentials must not also be written to the legacy account")
+        coordinator.setAnalysisEnabled(true)
         coordinator.generate(for: date)
         XCTAssertEqual(coordinator.messageKey, AnalysisReportError.networkDisabled.messageKey)
         XCTAssertFalse(coordinator.isGenerating)
@@ -280,7 +288,7 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         XCTAssertFalse(coordinator.isGenerating)
     }
 
-    func testEarlyReviewDoesNotHideNewUsageAndIsRegeneratedAfterDayEnds() async throws {
+    func testLocalSummaryUpdatesAlongsideStableModelAnalysisAndCompletedDayGeneratesOnlyOnce() async throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let start = date
@@ -289,21 +297,28 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         store.enabled = true
         store.recordForegroundInterval(application: appA, from: start, to: current)
         let data = try envelope(["observation_ids": ["foreground:\(appA.bundleIdentifier)"], "suggestion_ids": []])
+        let requestCount = AnalysisRequestCounter()
         let responseURL = URL(string: configuration.endpoint)!
         let coordinator = AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: true,
             calendar: calendar, credentials: AnalysisMemoryKeyStorage(), client: AnalysisReportClient(transport: { _ in
-                (data, HTTPURLResponse(url: responseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                _ = await requestCount.next()
+                return (data, HTTPURLResponse(url: responseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }), now: { current })
         try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
-        coordinator.cloudEnabled = true
+        coordinator.setAnalysisEnabled(true)
         coordinator.generate(for: start)
         await waitForGeneration(coordinator)
         XCTAssertEqual(coordinator.review(for: start)?.observations.first?.seconds, 600)
 
         current = current.addingTimeInterval(3600)
         store.recordForegroundInterval(application: appA, from: start.addingTimeInterval(600), to: current)
-        XCTAssertNil(coordinator.review(for: start), "The view should use the fresh local review instead of stale cloud facts")
+        XCTAssertEqual(coordinator.review(for: start)?.observations.first?.seconds, 600,
+                       "The saved AI analysis must remain alongside the live local summary")
         XCTAssertEqual(coordinator.localReview(for: start).observations.first?.seconds, 4200)
+        coordinator.checkForDailyReview(now: current)
+        XCTAssertFalse(coordinator.isGenerating)
+        let beforeMidnightRequests = await requestCount.value
+        XCTAssertEqual(beforeMidnightRequests, 1, "Reading or updating statistics must not issue another model request")
         current = calendar.dateInterval(of: .day, for: start)!.end.addingTimeInterval(60)
         coordinator.checkForDailyReview(now: current)
         XCTAssertTrue(coordinator.isGenerating)
@@ -311,12 +326,92 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         XCTAssertEqual(coordinator.review(for: start)?.observations.first?.seconds, 4200)
         coordinator.checkForDailyReview(now: current)
         XCTAssertFalse(coordinator.isGenerating, "A completed daily review must not generate again every minute")
+        let afterMidnightRequests = await requestCount.value
+        XCTAssertEqual(afterMidnightRequests, 2)
 
         // Historical reviews remain readable when their detailed buckets expire.
         current = current.addingTimeInterval(31 * 86400)
         store.pruneHistory()
         XCTAssertTrue(store.daySummary(for: start).buckets.isEmpty)
         XCTAssertEqual(coordinator.review(for: start)?.observations.first?.seconds, 4200)
+    }
+
+    func testStatisticsGrowingDuringGenerationDoNotHideTheReturnedAIAnalysis() async throws {
+        var current = date.addingTimeInterval(600)
+        let store = IntelligentAnalysisStore(persistChanges: false, now: { current })
+        store.enabled = true
+        store.recordForegroundInterval(application: appA, from: date, to: current)
+        let gate = ReportResponseGate()
+        let started = expectation(description: "Generation captured its input")
+        let counter = AnalysisRequestCounter()
+        let coordinator = AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: true,
+            credentials: AnalysisMemoryKeyStorage(), client: AnalysisReportClient(transport: { request in
+                _ = await counter.next()
+                started.fulfill()
+                return await gate.wait(request)
+            }), now: { current })
+        try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
+        coordinator.setAnalysisEnabled(true)
+        coordinator.generate(for: date)
+        await fulfillment(of: [started], timeout: 2)
+        current = current.addingTimeInterval(600)
+        store.recordForegroundInterval(application: appA, from: date.addingTimeInterval(600), to: current)
+        await gate.finish(data: try envelope(["observation_ids": ["foreground:\(appA.bundleIdentifier)"], "suggestion_ids": []]))
+        await waitForGeneration(coordinator)
+        XCTAssertEqual(coordinator.review(for: date)?.observations.first?.seconds, 600)
+        XCTAssertEqual(coordinator.localReview(for: date).observations.first?.seconds, 1200)
+        XCTAssertEqual(coordinator.review(for: date)?.usageAnalysis?.count, 1)
+        let requests = await counter.value
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testFailedRegenerationKeepsThePreviousAIAnalysisAndTheCurrentLocalSummary() async throws {
+        var current = date.addingTimeInterval(600)
+        let store = IntelligentAnalysisStore(persistChanges: false, now: { current })
+        store.enabled = true
+        store.recordForegroundInterval(application: appA, from: date, to: current)
+        let response = try envelope(["observation_ids": ["foreground:\(appA.bundleIdentifier)"], "suggestion_ids": []])
+        let counter = AnalysisRequestCounter()
+        let url = URL(string: configuration.endpoint)!
+        let coordinator = AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: true,
+            credentials: AnalysisMemoryKeyStorage(), client: AnalysisReportClient(transport: { _ in
+                if await counter.next() > 1 { throw URLError(.notConnectedToInternet) }
+                return (response, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }), now: { current })
+        try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
+        coordinator.setAnalysisEnabled(true)
+        coordinator.generate(for: date)
+        await waitForGeneration(coordinator)
+        let previous = coordinator.review(for: date)
+        current = current.addingTimeInterval(600)
+        store.recordForegroundInterval(application: appA, from: date.addingTimeInterval(600), to: current)
+        coordinator.generate(for: date)
+        XCTAssertEqual(coordinator.review(for: date), previous, "Keep the old analysis visible while regenerating")
+        await waitForGeneration(coordinator)
+        XCTAssertEqual(coordinator.messageKey, AnalysisReportError.connectionFailed.messageKey)
+        XCTAssertEqual(coordinator.review(for: date), previous)
+        XCTAssertEqual(coordinator.localReview(for: date).observations.first?.seconds, 1200)
+    }
+
+    func testSavedAIAnalysisRemainsReadableAfterRestartWithNewerLocalStatistics() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archiveURL = directory.appendingPathComponent("reviews.json")
+        var report = reviewFixture()
+        report.usageAnalysis = [AnalysisReviewParagraph(text: "The recorded apps are repeatedly paired.", evidenceIDs: ["fact"])]
+        report.languageCode = "en"
+        report.inputFingerprint = "older-statistics"
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode([report]))
+        try JSONSerialization.data(withJSONObject: ["version": 1, "reports": encoded, "feedback": [:]]).write(to: archiveURL)
+        let store = IntelligentAnalysisStore(persistChanges: false, now: { self.date })
+        store.enabled = true
+        store.recordForegroundInterval(application: appA, from: date, to: date.addingTimeInterval(7200))
+        let defaults = UserDefaults(suiteName: "AnalysisParallel.\(UUID().uuidString)")!
+        let coordinator = AnalysisReportCoordinator(store: store, defaults: defaults, persistChanges: true, networkAllowed: false,
+            storageURL: archiveURL, credentials: AnalysisMemoryKeyStorage(), now: { self.date })
+        XCTAssertEqual(coordinator.review(for: date, languageCode: "en")?.usageAnalysis, report.usageAnalysis)
+        XCTAssertEqual(coordinator.localReview(for: date).observations.first?.seconds, 7200)
     }
 
     func testPreMidnightRequestAnsweredNextDayIsStillAnUnfinishedReview() async throws {
@@ -335,7 +430,7 @@ final class IntelligentAnalysisReportTests: XCTestCase {
                 return await gate.wait(request)
             }), now: { current })
         try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
-        coordinator.cloudEnabled = true
+        coordinator.setAnalysisEnabled(true)
         coordinator.generate(for: date)
         await fulfillment(of: [started], timeout: 2)
         current = end.addingTimeInterval(10)
@@ -363,7 +458,7 @@ final class IntelligentAnalysisReportTests: XCTestCase {
                 return result
             }), now: { self.date })
         try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
-        coordinator.cloudEnabled = true
+        coordinator.setAnalysisEnabled(true)
         coordinator.generate(for: date)
         await fulfillment(of: [started], timeout: 2)
         store.deleteHistory()
@@ -374,7 +469,7 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         XCTAssertFalse(coordinator.isGenerating)
     }
 
-    func testChangingExclusionsInvalidatesAggregateOnlyCloudReviewWithoutDeletingOtherApps() async throws {
+    func testChangingExclusionsInvalidatesModelAnalysisWithoutDeletingOtherApps() async throws {
         let store = IntelligentAnalysisStore(persistChanges: false, now: { self.date })
         store.enabled = true
         store.recordForegroundInterval(application: appA, from: date, to: date.addingTimeInterval(600))
@@ -391,17 +486,16 @@ final class IntelligentAnalysisReportTests: XCTestCase {
                 (data, HTTPURLResponse(url: responseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }), now: { self.date })
         try coordinator.saveConfiguration(endpoint: configuration.endpoint, model: configuration.model, apiKey: "test-key")
-        coordinator.cloudEnabled = true
-        let generated = expectation(description: "Cloud review contains only unattributed aggregate")
+        coordinator.setAnalysisEnabled(true)
+        let generated = expectation(description: "Model analysis refers to an aggregate fact")
         let observation = coordinator.$reports.first(where: { $0.first?.source == .cloud }).sink { _ in generated.fulfill() }
         defer { observation.cancel() }
         coordinator.generate(for: date)
         await fulfillment(of: [generated], timeout: 2)
         let cloud = try XCTUnwrap(coordinator.review(for: date))
-        XCTAssertEqual(cloud.observations.count, 1)
-        XCTAssertEqual(cloud.observations.first?.kind, .layoutOperations)
-        XCTAssertEqual(cloud.observations.first?.count, 2)
-        XCTAssertTrue(cloud.observations.first?.applications.isEmpty == true)
+        XCTAssertEqual(cloud.usageAnalysis?.first?.evidenceIDs, ["layout-operations"])
+        XCTAssertEqual(cloud.observations.first { $0.kind == .layoutOperations }?.count, 2)
+        XCTAssertTrue(cloud.observations.contains { $0.kind == .dayOverview })
 
         // Pausing/closing collection cancels requests but preserves prior reviews.
         store.paused = true
@@ -422,6 +516,121 @@ final class IntelligentAnalysisReportTests: XCTestCase {
         XCTAssertEqual(summary.applications.map(\.id), [appB.bundleIdentifier])
         XCTAssertEqual(summary.applications.first?.foregroundSeconds, 300)
         XCTAssertEqual(coordinator.localReview(for: date).observations.first { $0.kind == .layoutOperations }?.count, 1)
+    }
+
+    func testOverviewKeepsTrustedTotalsAndDoesNotExposeMissingDataOrShortVisits() {
+        var summary = AnalysisDaySummary(dateKey: "2026-11-03", date: date)
+        summary.applications = [AnalysisApplicationUsage(application: appA, foregroundSeconds: 600),
+                                AnalysisApplicationUsage(application: appB, foregroundSeconds: 3)]
+        summary.stateSeconds = ["foreground": 603, "unavailable": 300]
+        let report = AnalysisReviewBuilder.make(summary: summary, now: date)
+        XCTAssertEqual(report.observations.first { $0.kind == .dayOverview }?.seconds, 603)
+        XCTAssertEqual(report.observations.filter { $0.kind == .applicationForeground }.map { $0.applications.first?.bundleIdentifier }, [appA.bundleIdentifier])
+        XCTAssertFalse(report.observations.contains { $0.kind == .unavailable })
+        let settings = AppSettings(defaults: .standard, persistChanges: false)
+        settings.language = .simplifiedChinese
+        XCTAssertFalse(report.overviewText(using: settings).contains("不可用"))
+        XCTAssertTrue(report.overviewText(using: settings).contains("Editor"))
+        XCTAssertFalse(report.overviewText(using: settings).contains("Browser"))
+        XCTAssertFalse(report.analysisTexts(using: settings).isEmpty)
+    }
+
+    func testOnlyRepeatedDaysWithinTheLastWeekEstablishARecurringCombination() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let today = calendar.startOfDay(for: date)
+        func day(_ offset: Int) -> AnalysisDaySummary {
+            let timestamp = calendar.date(byAdding: .day, value: -offset, to: today)!
+            var summary = AnalysisDaySummary(dateKey: "day-\(offset)", date: timestamp)
+            summary.applications = [AnalysisApplicationUsage(application: appA, foregroundSeconds: 600),
+                                    AnalysisApplicationUsage(application: appB, foregroundSeconds: 600)]
+            summary.transitions = [AnalysisTransitionCount(from: appA, to: appB, count: 4),
+                                   AnalysisTransitionCount(from: appB, to: appA, count: 4)]
+            return summary
+        }
+        let singleDay = AnalysisReviewBuilder.make(summary: day(0), recentSummaries: [], calendar: calendar)
+        XCTAssertFalse(singleDay.observations.contains { $0.kind == .recurringCombination })
+        let outsideWeek = AnalysisReviewBuilder.make(summary: day(0), recentSummaries: [day(1), day(7), day(8)], calendar: calendar)
+        XCTAssertFalse(outsideWeek.observations.contains { $0.kind == .recurringCombination })
+        let recurring = AnalysisReviewBuilder.make(summary: day(0), recentSummaries: [day(0), day(1), day(1), day(6), day(7)], calendar: calendar)
+        let pattern = recurring.observations.first { $0.kind == .recurringCombination }
+        XCTAssertEqual(pattern?.count, 3)
+        XCTAssertTrue(recurring.suggestions.first?.evidenceIDs.contains(pattern!.id) == true)
+        XCTAssertNotEqual(AnalysisReviewBuilder.fingerprint(of: day(0)), AnalysisReviewBuilder.fingerprint(of: day(0), recentSummaries: [day(1)]))
+    }
+
+    func testModelCanExplainUsageButCannotInventNumbersEvidenceOrProductivity() throws {
+        let fixture = reviewFixture()
+        let valid: [String: Any] = ["usage_analysis": [["text": "The main app is repeatedly paired with a supporting app.", "evidence_ids": ["fact", "other"]]], "suggestion_ids": ["candidate"]]
+        let result = try AnalysisReportClient.parseResponse(envelope(valid), review: fixture)
+        XCTAssertEqual(result.usageAnalysis.first?.text, "The main app is repeatedly paired with a supporting app.")
+        XCTAssertEqual(result.suggestionIDs, ["candidate"])
+        for (text, ids) in [("You switched 999 times.", ["fact"]), ("High productivity today.", ["fact"]),
+                            ("Unknown pattern.", ["missing"]), ("Duplicate evidence.", ["fact", "fact"]),
+                            (String(repeating: "a", count: 401), ["fact"])] {
+            let invalid: [String: Any] = ["usage_analysis": [["text": text, "evidence_ids": ids]], "suggestion_ids": []]
+            XCTAssertThrowsError(try AnalysisReportClient.parseResponse(envelope(invalid), review: fixture))
+        }
+        let supported: [String: Any] = ["usage_analysis": [["text": "You switched 8 times.", "evidence_ids": ["fact"]]], "suggestion_ids": []]
+        XCTAssertNoThrow(try AnalysisReportClient.parseResponse(envelope(supported), review: fixture))
+    }
+
+    func testModelDurationsUseTheSameWholeMinutesAsTheStatistics() throws {
+        let report = AnalysisDailyReport(dateKey: "2026-11-03", date: date, generatedAt: date, source: .local,
+            observations: [AnalysisReviewObservation(id: "short", kind: .applicationForeground,
+                applications: [appA], seconds: 110)], suggestions: [])
+        let request = try AnalysisReportClient.makeRequest(review: report, configuration: configuration, key: "fictional-key")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+        let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+        let input = try XCTUnwrap(messages.last?["content"] as? String)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+        let fact = try XCTUnwrap((fields["observations"] as? [[String: Any]])?.first)
+        XCTAssertEqual(fact["minutes"] as? Double, 1)
+        XCTAssertEqual(fact["display_duration"] as? String, AnalysisDisplayFormatting.duration(110, locale: Locale(identifier: "en")))
+        let correct: [String: Any] = ["usage_analysis": [["text": "Editor had 1 minute of recorded time.", "evidence_ids": ["short"]]], "suggestion_ids": []]
+        XCTAssertNoThrow(try AnalysisReportClient.parseResponse(envelope(correct), review: report))
+        let roundedUp: [String: Any] = ["usage_analysis": [["text": "Editor had 2 minutes of recorded time.", "evidence_ids": ["short"]]], "suggestion_ids": []]
+        XCTAssertThrowsError(try AnalysisReportClient.parseResponse(envelope(roundedUp), review: report))
+    }
+
+    func testModelLanguageAndSectionRulesAreSentWithoutWindowGeometry() throws {
+        let request = try AnalysisReportClient.makeRequest(review: reviewFixture(), configuration: configuration, key: "fictional-key", languageCode: "ja")
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+        let input = try XCTUnwrap(messages.last?["content"] as? String)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+        XCTAssertEqual(fields["language"] as? String, "ja")
+        let prompt = try XCTUnwrap(messages.first?["content"] as? String)
+        XCTAssertTrue(prompt.contains("usage_analysis"))
+        XCTAssertTrue(prompt.contains("Do not infer work content"))
+        XCTAssertTrue(prompt.contains("cross-day habit"))
+        XCTAssertFalse(input.contains("normalizedFrames"))
+        XCTAssertFalse(input.contains("fictional-key"))
+    }
+
+    func testOldFactListsRemainDecodableAndDoNotDisplayUnavailableAsReviewText() throws {
+        let legacy = AnalysisDailyReport(dateKey: "2026-11-03", date: date, generatedAt: date, source: .cloud,
+            observations: [AnalysisReviewObservation(id: "unavailable", kind: .unavailable, seconds: 300)], suggestions: [])
+        let data = try JSONEncoder().encode(legacy)
+        let decoded = try JSONDecoder().decode(AnalysisDailyReport.self, from: data)
+        XCTAssertNil(decoded.usageAnalysis)
+        let settings = AppSettings(defaults: .standard, persistChanges: false)
+        XCTAssertTrue(decoded.overviewText(using: settings).isEmpty)
+        XCTAssertTrue(decoded.observations[0].text(using: settings).isEmpty)
+    }
+
+    func testStructuredModelAnalysisSurvivesEncodingAndUsesOnlyItsOwnLanguage() throws {
+        var report = reviewFixture()
+        report.usageAnalysis = [AnalysisReviewParagraph(text: "The apps are repeatedly paired.", evidenceIDs: ["fact"])]
+        report.languageCode = "en"
+        let decoded = try JSONDecoder().decode(AnalysisDailyReport.self, from: JSONEncoder().encode(report))
+        XCTAssertEqual(decoded.usageAnalysis, report.usageAnalysis)
+        let settings = AppSettings(defaults: .standard, persistChanges: false)
+        settings.language = .english
+        XCTAssertEqual(decoded.analysisTexts(using: settings), ["The apps are repeatedly paired."])
+        settings.language = .japanese
+        XCTAssertFalse(decoded.analysisTexts(using: settings).contains("The apps are repeatedly paired."))
     }
 
     private var configuration: AnalysisAPIConfiguration {
@@ -455,7 +664,11 @@ final class IntelligentAnalysisReportTests: XCTestCase {
     }
 
     private func envelope(_ selection: [String: Any], finish: String = "stop") throws -> Data {
-        let content = String(decoding: try JSONSerialization.data(withJSONObject: selection), as: UTF8.self)
+        var response = selection
+        if let ids = response.removeValue(forKey: "observation_ids") as? [String] {
+            response["usage_analysis"] = [["text": "Recorded time centers on the supplied applications.", "evidence_ids": ids]]
+        }
+        let content = String(decoding: try JSONSerialization.data(withJSONObject: response), as: UTF8.self)
         return try JSONSerialization.data(withJSONObject: ["choices": [["finish_reason": finish, "message": ["content": content]]]])
     }
 }
@@ -481,4 +694,9 @@ private actor ReportResponseGate {
         continuation?.resume(returning: (data, response))
         continuation = nil
     }
+}
+
+private actor AnalysisRequestCounter {
+    private(set) var value = 0
+    func next() -> Int { value += 1; return value }
 }

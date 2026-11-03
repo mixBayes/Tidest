@@ -2,18 +2,6 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 
-/// Ephemeral metadata. This deliberately does not conform to Codable: a system
-/// window has no stable identity across application/process restarts.
-nonisolated struct AnalysisObservedWindow: Equatable, Sendable {
-    let application: AnalysisApplication
-    let sessionWindowID: UUID
-    let normalizedFrame: CGRect
-    let displayID: UInt32
-    let isFocused: Bool
-    let geometryChanged: Bool
-    let observedAt: Date
-}
-
 nonisolated struct AnalysisTimelineInterval: Equatable, Sendable {
     let application: AnalysisApplication?
     let state: AnalysisObservationState
@@ -94,21 +82,26 @@ nonisolated struct AnalysisObservationTimeline {
 nonisolated struct AnalysisWindowObservationBaseline {
     private var windowID: UUID?
     private var frame: CGRect?
-    private var displayID: UInt32?
 
-    mutating func observe(windowID: UUID, frame: CGRect, displayID: UInt32, recordChange: Bool = true) -> Bool {
+    /// Compare actual AX coordinates, including cross-screen and off-screen
+    /// frames. Nil means the frame could not be read and continuity is lost.
+    mutating func observe(windowID: UUID, frame: CGRect?, recordChange: Bool = true) -> Bool? {
+        guard let frame,
+              [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height].allSatisfy(\.isFinite),
+              frame.size.width > 1, frame.size.height > 1 else {
+            reset()
+            return nil
+        }
         let changed = recordChange && self.windowID == windowID && self.frame != nil
-            && (self.frame != frame || self.displayID != displayID)
+            && self.frame != frame
         self.windowID = windowID
         self.frame = frame
-        self.displayID = displayID
         return changed
     }
 
     mutating func reset() {
         windowID = nil
         frame = nil
-        displayID = nil
     }
 }
 
@@ -118,9 +111,10 @@ nonisolated struct AnalysisWindowObservationBaseline {
 final class IntelligentAnalysisCollector {
     var onInterval: ((AnalysisApplication?, AnalysisObservationState, Date, Date) -> Void)?
     var onTransition: ((AnalysisApplication, AnalysisApplication, Date) -> Void)?
-    var onWindowObservation: ((AnalysisObservedWindow) -> Void)?
+    var onWindowChange: ((AnalysisApplication, Date) -> Void)?
     var onWindowObservationReset: (() -> Void)?
     var onWindowAvailabilityChange: ((Bool) -> Void)?
+    var onOpenSnapshot: ((AnalysisOpenSnapshot, Date?, Date) -> Void)?
     var shouldObserveWindowChanges: (() -> Bool)?
 
     private(set) var isRunning = false
@@ -145,6 +139,7 @@ final class IntelligentAnalysisCollector {
     private var pendingWindowChangeSuppression = false
     private var windowBaseline = AnalysisWindowObservationBaseline()
     private var trackedWindows: [TrackedWindow] = []
+    private let openInventory = AnalysisOpenInventoryCollector()
 
     private struct TrackedWindow {
         let processID: pid_t
@@ -157,6 +152,9 @@ final class IntelligentAnalysisCollector {
          uptime: @escaping () -> TimeInterval = { IntelligentAnalysisCollector.continuousSeconds() }) {
         self.now = now
         self.uptime = uptime
+        openInventory.onSnapshot = { [weak self] snapshot, start, date in
+            self?.onOpenSnapshot?(snapshot, start, date)
+        }
     }
 
     deinit {
@@ -199,6 +197,7 @@ final class IntelligentAnalysisCollector {
     /// Also called before shutdown or history deletion, so a later timer does
     /// not recreate a segment which the user has just deleted.
     func resetObservationBaseline() {
+        openInventory.stop()
         timeline.reset()
         trackedWindows.removeAll()
         clearWindowObserver()
@@ -230,6 +229,7 @@ final class IntelligentAnalysisCollector {
     func stop() {
         // Callers that need a final interval use checkpoint before stop.
         isRunning = false
+        openInventory.stop()
         timer?.invalidate()
         timer = nil
         for observer in workspaceObservers { workspaceCenter.removeObserver(observer) }
@@ -247,6 +247,7 @@ final class IntelligentAnalysisCollector {
     }
 
     private func installNotifications() {
+        observeWorkspace(NSWorkspace.didLaunchApplicationNotification) { [weak self] _ in self?.openInventory.refresh() }
         observeWorkspace(NSWorkspace.didActivateApplicationNotification) { [weak self] notification in
             let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             // The notification carries the affected app. Reading only the
@@ -257,6 +258,7 @@ final class IntelligentAnalysisCollector {
             guard let self,
                   let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             trackedWindows.removeAll { $0.processID == app.processIdentifier }
+            openInventory.refresh()
             if observedProcessID == app.processIdentifier || timeline.application?.bundleIdentifier == app.bundleIdentifier {
                 clearWindowObserver()
                 sample(allowTransition: false, detectMissedActivation: true)
@@ -355,13 +357,16 @@ final class IntelligentAnalysisCollector {
             onWindowObservationReset?()
             updateWindowAvailability(false)
         }
+        openInventory.configure(active: !isSleeping && !isLocked && isSessionActive && Self.sessionIsOnConsole(),
+                                excluded: excludedBundleIDs)
     }
 
     private static func applicationIdentity(_ app: NSRunningApplication) -> AnalysisApplication? {
         guard !app.isTerminated, app.activationPolicy == .regular,
               let bundleID = app.bundleIdentifier, !bundleID.isEmpty,
               bundleID != "com.apple.loginwindow" else { return nil }
-        return AnalysisApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID)
+        let identity = AnalysisApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID)
+        return AnalysisApplication(bundleIdentifier: bundleID, name: identity.displayName)
     }
 
     private nonisolated static let clockOrigin = ContinuousClock.now
@@ -448,9 +453,7 @@ final class IntelligentAnalysisCollector {
         let element = value as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.1)
         guard AXAccess.value(element, kAXRoleAttribute) as? String == kAXWindowRole,
-              AXAccess.value(element, kAXMinimizedAttribute) as? Bool != true,
-              let frame = AXAccess.frame(element),
-              let geometry = Self.normalizedGeometry(frame: frame) else {
+              AXAccess.value(element, kAXMinimizedAttribute) as? Bool != true else {
             windowBaseline.reset()
             onWindowObservationReset?()
             updateWindowAvailability(false)
@@ -479,16 +482,18 @@ final class IntelligentAnalysisCollector {
             index = trackedWindows.count - 1
         }
         let previous = trackedWindows[index]
-        let changed = windowBaseline.observe(windowID: previous.id, frame: geometry.frame, displayID: geometry.displayID,
-                                             recordChange: recordChange && !pendingWindowChangeSuppression
-                                                && shouldObserveWindowChanges?() != false)
+        guard let changed = windowBaseline.observe(windowID: previous.id, frame: AXAccess.frame(element),
+                                                  recordChange: recordChange && !pendingWindowChangeSuppression
+                                                    && shouldObserveWindowChanges?() != false) else {
+            onWindowObservationReset?()
+            updateWindowAvailability(false)
+            return
+        }
         updateWindowAvailability(true)
         if changed {
             // A first focus establishes the baseline. Repeated timer samples
             // do not pretend to be repeated moves or a preferred layout.
-            onWindowObservation?(AnalysisObservedWindow(application: identity, sessionWindowID: previous.id,
-                                                        normalizedFrame: geometry.frame, displayID: geometry.displayID,
-                                                        isFocused: true, geometryChanged: true, observedAt: now()))
+            onWindowChange?(identity, now())
         }
     }
 
@@ -509,30 +514,4 @@ final class IntelligentAnalysisCollector {
         windowBaseline.reset()
         pendingWindowChangeSuppression = false
     }
-
-    /// AX uses global top-left coordinates while NSScreen uses bottom-left.
-    /// Ignore windows extending outside the usable screen, rather than turning
-    /// a clipped observation into an invented preferred layout.
-    private static func normalizedGeometry(frame: CGRect) -> (frame: CGRect, displayID: UInt32)? {
-        guard frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite,
-              frame.width > 1, frame.height > 1,
-              let primary = NSScreen.screens.first else { return nil }
-        let screens = NSScreen.screens.compactMap { screen -> (CGRect, UInt32)? in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
-            let visible = screen.visibleFrame
-            return (CGRect(x: visible.minX, y: primary.frame.maxY - visible.maxY,
-                           width: visible.width, height: visible.height), number.uint32Value)
-        }
-        guard let screen = screens.max(by: { frame.intersection($0.0).area < frame.intersection($1.0).area }),
-              screen.0.insetBy(dx: -2, dy: -2).contains(frame), screen.0.width > 0, screen.0.height > 0 else { return nil }
-        let clipped = frame.intersection(screen.0)
-        guard !clipped.isNull, clipped.width > 1, clipped.height > 1 else { return nil }
-        return (CGRect(x: (clipped.minX - screen.0.minX) / screen.0.width,
-                       y: (clipped.minY - screen.0.minY) / screen.0.height,
-                       width: clipped.width / screen.0.width, height: clipped.height / screen.0.height), screen.1)
-    }
-}
-
-private extension CGRect {
-    var area: CGFloat { isNull ? 0 : width * height }
 }

@@ -10,7 +10,8 @@ PAIR = re.compile(r'^("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*");\s*$', re.M)
 sources = [*ROOT.glob("tidest/*Analysis*.swift")]
 required = {"智能分析", "智能分析设置"}
 for source in sources:
-    for literal in re.findall(r'"([^"\n\\]*)"', source.read_text()):
+    contents = re.sub(r"// BEGIN INTERNAL STRINGS.*?// END INTERNAL STRINGS", "", source.read_text(), flags=re.S)
+    for literal in re.findall(r'"([^"\n\\]*)"', contents):
         if re.search(r"[\u4e00-\u9fff]", literal):
             required.add(literal)
 errors = []

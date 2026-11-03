@@ -75,7 +75,7 @@ final class IntelligentAnalysisStore: ObservableObject {
                 // Preserve unreadable data rather than replacing it with an empty
                 // archive. New statistics can still be shown in memory.
                 canWriteHistory = false
-                storageError = "无法读取智能分析历史，原数据已保留。"
+                storageError = "暂时无法打开统计历史，请稍后重试。"
             }
         }
         let loadedDays = days
@@ -97,6 +97,36 @@ final class IntelligentAnalysisStore: ObservableObject {
         guard limit > 0 else { return [] }
         let end = dayKey(date)
         return days.values.filter { $0.dateKey <= end }.sorted { $0.dateKey > $1.dateKey }.prefix(limit).map { $0 }
+    }
+
+    func recordOpenSnapshot(_ snapshot: AnalysisOpenSnapshot, from start: Date? = nil, at date: Date = Date()) {
+        guard isCollecting, date.timeIntervalSince1970.isFinite,
+              snapshot.applications.allSatisfy(\.isValid),
+              Set(snapshot.applications.map(\.bundleIdentifier)).count == snapshot.applications.count,
+              snapshot.windows?.keys.allSatisfy({ id in snapshot.applications.contains { $0.bundleIdentifier == id } }) ?? true,
+              snapshot.windows?.values.allSatisfy({ $0.allSatisfy { !$0.isEmpty && $0.count <= 128 } }) ?? true else { return }
+        var included = AnalysisOpenSnapshot(applications: snapshot.applications.filter(isIncluded),
+            windows: snapshot.windows.map { $0.filter { !excludedBundleIDs.contains($0.key) } })
+        if included.windows?.isEmpty == true && !included.applications.isEmpty { included.windows = nil }
+        func record(_ summary: inout AnalysisDaySummary, at instant: Date) {
+            var total = summary.openStatistics ?? AnalysisOpenStatistics()
+            total.record(included)
+            summary.openStatistics = total
+            let periodStart = AnalysisOpenPeriod.start(containing: instant, calendar: calendar)
+            var periods = summary.openPeriods ?? []
+            let index = periods.firstIndex { $0.start == periodStart } ?? periods.endIndex
+            if index == periods.endIndex { periods.append(AnalysisOpenPeriod(start: periodStart)) }
+            periods[index].statistics.record(included)
+            summary.openPeriods = periods.sorted { $0.start < $1.start }
+        }
+        // A continuous observation can cross midnight or a half-hour boundary.
+        // Never extend it across a pause, sleep or an unexplained sampling gap.
+        if let start, start.timeIntervalSince1970.isFinite, date > start, date.timeIntervalSince(start) <= 45 {
+            forEachSegment(from: start, to: date) { summary, bucket, _ in record(&summary, at: bucket.start) }
+        } else {
+            mutate(at: date) { summary, _ in record(&summary, at: date) }
+        }
+        historyChanged()
     }
 
     func recordForegroundInterval(application: AnalysisApplication?, state: AnalysisObservationState = .foreground,
@@ -179,9 +209,11 @@ final class IntelligentAnalysisStore: ObservableObject {
         historyChanged()
     }
 
-    func recordObservedWindowChange(_ geometry: AnalysisWindowGeometry, at date: Date = Date()) {
+    func recordObservedWindowChange(for application: AnalysisApplication, at date: Date = Date()) {
+        // Counting a change needs an application identity, not a layout that
+        // fits one screen. Raw AX coordinates remain in the collector only.
         recordLayoutOutcome(AnalysisLayoutOutcome(action: "windowChange", source: "observed", status: "observed",
-            successfulWindowCount: 0, failedWindowCount: 0, windows: [geometry]), at: date)
+            successfulWindowCount: 0, failedWindowCount: 0, participants: [application]), at: date)
     }
 
     // Only a repeated, unchanged snapshot is evidence of a stable layout.
@@ -251,7 +283,7 @@ final class IntelligentAnalysisStore: ObservableObject {
             return true
         } catch {
             canWriteHistory = false
-            storageError = "智能分析历史未能从磁盘删除，请重试。"
+            storageError = "分析历史未能删除，请重试。"
             return false
         }
     }
@@ -331,7 +363,10 @@ final class IntelligentAnalysisStore: ObservableObject {
         let bucketCutoff = calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: date))!
         let key = dayKey(dayCutoff)
         days = days.filter { $0.key >= key }
-        for id in Array(days.keys) { days[id]?.buckets.removeAll { $0.start < bucketCutoff } }
+        for id in Array(days.keys) {
+            days[id]?.buckets.removeAll { $0.start < bucketCutoff }
+            days[id]?.openPeriods?.removeAll { $0.start < bucketCutoff }
+        }
     }
 
     private func removeExcludedApplications() {
@@ -349,6 +384,14 @@ final class IntelligentAnalysisStore: ObservableObject {
             summary.transitions.removeAll { excludedBundleIDs.contains($0.from.bundleIdentifier) || excludedBundleIDs.contains($0.to.bundleIdentifier) }
             summary.layouts.removeAll { removedLayoutIDs.contains($0.id) }
             summary.patterns.removeAll { $0.windows.contains { excludedBundleIDs.contains($0.application.bundleIdentifier) } }
+            summary.openStatistics?.exclude(excludedBundleIDs)
+            if let periods = summary.openPeriods {
+                summary.openPeriods = periods.map { period in
+                    var period = period
+                    period.statistics.exclude(excludedBundleIDs)
+                    return period
+                }
+            }
             summary.stateSeconds[AnalysisObservationState.foreground.rawValue] = max(0, summary.stateSeconds[AnalysisObservationState.foreground.rawValue, default: 0] - removedSeconds + removedIdle)
             summary.stateSeconds[AnalysisObservationState.idle.rawValue] = max(0, summary.stateSeconds[AnalysisObservationState.idle.rawValue, default: 0] - removedIdle)
             summary.stateSeconds[AnalysisObservationState.excluded.rawValue, default: 0] += removedSeconds
@@ -381,7 +424,7 @@ final class IntelligentAnalysisStore: ObservableObject {
             try data.write(to: storageURL, options: .atomic)
             storageError = nil
         } catch {
-            storageError = "智能分析历史暂时无法保存，本次统计仍可查看。"
+            storageError = "本次统计暂未保存，当前仍可查看。"
         }
     }
 
@@ -394,6 +437,8 @@ final class IntelligentAnalysisStore: ObservableObject {
                 && $0.windows.allSatisfy(\.isValid) && $0.participants.allSatisfy(\.isValid)
                 && $0.layoutFrames.allSatisfy(IntelligentAnalysisLayout.valid) }
             && summary.patterns.allSatisfy { $0.observedSeconds.isFinite && $0.observedSeconds >= 0 && $0.occurrences >= 0 && $0.windows.allSatisfy(\.isValid) }
+            && (summary.openStatistics?.isValid ?? true)
+            && (summary.openPeriods?.allSatisfy { $0.start.timeIntervalSince1970.isFinite && $0.statistics.isValid } ?? true)
             && summary.buckets.allSatisfy { bucket in
                 bucket.start.timeIntervalSince1970.isFinite
                     && bucket.applicationSeconds.values.allSatisfy { $0.isFinite && $0 >= 0 }

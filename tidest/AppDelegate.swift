@@ -4,7 +4,7 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let shortcut = GlobalShortcut()
     private let layoutShortcut = GlobalShortcut()
     private let multiLayoutShortcut = GlobalShortcut()
@@ -226,32 +226,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.menu = makeStatusMenu()
         if let button = item.button {
             button.image = NSImage(named: "MenuBarIcon")
             button.image?.isTemplate = true
-            button.target = self
-            button.action = #selector(statusItemClicked(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("Tidest")
             button.setAccessibilityIdentifier("tidestMenuBarIcon")
         }
         statusItem = item
     }
 
-    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+    func menuWillOpen(_ menu: NSMenu) {
         updateReminder.hide()
         DailyActivityReporter.shared.recordActivity()
-        if NSApp.currentEvent?.type != .rightMouseUp {
-            refreshPermissions()
-        }
-        // Rebuild the menu with the current language and shortcuts each time.
-        statusItem?.menu = makeStatusMenu()
-        sender.performClick(nil)
-        statusItem?.menu = nil
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        populateStatusMenu(menu)
     }
 
     func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
+        populateStatusMenu(menu)
+        return menu
+    }
+
+    private func populateStatusMenu(_ menu: NSMenu) {
+        // Keep the menu attached while AppKit tracks clicks. Refresh its
+        // language, shortcuts, and update badge before it opens.
+        menu.removeAllItems()
         func addAction(_ title: String, _ action: Selector, key: String = "") {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
@@ -289,7 +293,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let quit = NSMenuItem(title: settings.text("退出"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
-        return menu
     }
 
     private func refreshUpdateIndicators() {
@@ -439,13 +442,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         collector.onTransition = { [weak self] from, to, date in
             self?.analysisStore.recordTransition(from: from, to: to, at: date)
         }
-        collector.onWindowObservation = { [weak self] observation in
-            guard let self, observation.geometryChanged,
+        collector.onOpenSnapshot = { [weak self] snapshot, start, date in
+            self?.analysisStore.recordOpenSnapshot(snapshot, from: start, at: date)
+        }
+        collector.onWindowChange = { [weak self] application, date in
+            guard let self,
                   !quickLayout.isApplying, !multiLayout.isBusy, !pinnedWindows.isApplyingLayout else { return }
-            let frame = observation.normalizedFrame
-            analysisStore.recordObservedWindowChange(AnalysisWindowGeometry(application: observation.application,
-                x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
-                displayGroup: 0, isFocused: observation.isFocused), at: observation.observedAt)
+            analysisStore.recordObservedWindowChange(for: application, at: date)
         }
         collector.onWindowObservationReset = { [weak self] in self?.analysisStore.resetWindowObservation() }
         collector.onWindowAvailabilityChange = { [weak self] available in
@@ -510,6 +513,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let now = Date()
         let editor = AnalysisApplication(bundleIdentifier: "com.example.editor", name: "Editor")
         let browser = AnalysisApplication(bundleIdentifier: "com.example.browser", name: "Browser")
+        for minutesAgo in [45.0, 15.0, 0.0] {
+            analysisStore.recordOpenSnapshot(AnalysisOpenSnapshot(applications: [editor, browser],
+                windows: [editor.bundleIdentifier: ["preview-editor"], browser.bundleIdentifier: ["preview-browser-1", "preview-browser-2"]]),
+                at: now.addingTimeInterval(-minutesAgo * 60))
+        }
         analysisStore.recordForegroundInterval(application: editor, from: now.addingTimeInterval(-3600), to: now.addingTimeInterval(-1800))
         analysisStore.recordForegroundInterval(application: browser, state: .idle, from: now.addingTimeInterval(-1800), to: now.addingTimeInterval(-900))
         for index in 0..<12 {
@@ -526,7 +534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 participants: [editor, browser]), at: now)
         }
         analysisStore.windowStatisticsAvailable = true
-        analysisStore.recordObservedWindowChange(windows[0], at: now)
+        analysisStore.recordObservedWindowChange(for: editor, at: now)
     }
     #endif
 
@@ -1018,11 +1026,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidBecomeActive(_ notification: Notification) { refreshPermissions() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         DailyActivityReporter.shared.recordActivity()
+        // A reopen can arrive while a menu panel or floating screenshot is
+        // already visible. Do not put Settings behind that window.
+        guard !flag else { return false }
         refreshPermissions()
-        if bringGuideToFront() { return true }
+        if bringGuideToFront() { return false }
         if let guide = permissions.startupGuide { presentGuide(guide, manuallyOpened: false) }
         else { showSettings() }
-        return true
+        return false
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func windowDidResignKey(_ notification: Notification) {
