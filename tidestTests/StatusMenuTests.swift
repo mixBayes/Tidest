@@ -6,7 +6,7 @@ import XCTest
 final class StatusMenuTests: XCTestCase {
     func testReopenDoesNotPutSettingsBehindAnOpenMenuPanel() throws {
         for action in [#selector(AppDelegate.showUsageGuide), #selector(AppDelegate.showStatistics),
-                       #selector(AppDelegate.showIntelligentAnalysis), #selector(AppDelegate.showAbout)] {
+                       #selector(AppDelegate.showAbout)] {
             let delegate = makeDelegate()
             defer { closeWindows(for: delegate) }
             let menu = delegate.makeStatusMenu()
@@ -43,10 +43,9 @@ final class StatusMenuTests: XCTestCase {
     }
 
     private func makeDelegate() -> AppDelegate {
-        let store = IntelligentAnalysisStore(persistChanges: false)
+        let store = GlobalUsageStore(persistChanges: false)
         return AppDelegate(permissions: PermissionStore(preview: true, accessibility: true, screenCapture: true),
-            updateChecker: .preview(outcome: "up-to-date"), analysisStore: store,
-            analysisReports: AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: false))
+            updateChecker: .preview(outcome: "up-to-date"), globalUsageStore: store)
     }
 
     private func ownedWindows(_ delegate: AppDelegate) -> [NSWindow] {

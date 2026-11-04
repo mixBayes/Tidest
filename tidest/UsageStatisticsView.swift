@@ -3,6 +3,44 @@ import SwiftUI
 
 @MainActor
 struct UsageStatisticsView: View {
+    static let windowSize = CGSize(width: 720, height: 720)
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var statistics: UsageStatisticsStore
+    @ObservedObject var globalUsage: GlobalUsageStore
+    @State private var showsGlobalUsage = ProcessInfo.processInfo.arguments.contains("--ui-preview-global-usage")
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker(settings.text("操作统计"), selection: $showsGlobalUsage) {
+                Text(settings.text("Tidest 操作")).tag(false)
+                Text(settings.text("全局使用")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 300)
+            .padding(14)
+            .accessibilityIdentifier("statisticsTabs")
+            Divider()
+            if showsGlobalUsage {
+                GlobalUsageStatisticsView(settings: settings, store: globalUsage)
+            } else {
+                ScrollView {
+                    TidestOperationStatisticsView(settings: settings, statistics: statistics)
+                        .padding(.top, 14)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .frame(minWidth: 660, idealWidth: Self.windowSize.width,
+               minHeight: 520, idealHeight: Self.windowSize.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.locale, settings.locale)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("usageStatisticsPanel")
+    }
+}
+
+@MainActor
+private struct TidestOperationStatisticsView: View {
     static let windowSize = CGSize(width: 480, height: 340)
     @ObservedObject var settings: AppSettings
     @ObservedObject var statistics: UsageStatisticsStore
@@ -23,7 +61,7 @@ struct UsageStatisticsView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, settings.locale)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("usageStatisticsPanel")
+        .accessibilityIdentifier("tidestOperationStatisticsPanel")
     }
 
     private func content(on date: Date) -> some View {

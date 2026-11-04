@@ -2,9 +2,9 @@ import AppKit
 import Foundation
 
 // These values are the entire statistics boundary. Window titles, saved reopen
-// targets and screenshots never enter this model. Opaque window hashes used
-// for local counting are never included in model-service requests.
-nonisolated struct AnalysisApplication: Codable, Equatable, Hashable, Sendable {
+// targets and screenshots never enter this model. Opaque window hashes
+// are used only for local counting.
+nonisolated struct UsageApplication: Codable, Equatable, Hashable, Sendable {
     let bundleIdentifier: String
     let name: String
 
@@ -21,30 +21,30 @@ nonisolated struct AnalysisApplication: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-nonisolated enum AnalysisObservationState: String, Codable, CaseIterable, Sendable {
+nonisolated enum UsageObservationState: String, Codable, CaseIterable, Sendable {
     case foreground, idle, locked, sleeping, unavailable, excluded
 }
 
-nonisolated struct AnalysisApplicationUsage: Codable, Equatable, Identifiable, Sendable {
-    var application: AnalysisApplication
+nonisolated struct UsageApplicationUsage: Codable, Equatable, Identifiable, Sendable {
+    var application: UsageApplication
     var foregroundSeconds: TimeInterval = 0
     var idleSeconds: TimeInterval = 0
     var id: String { application.bundleIdentifier }
 }
 
-nonisolated struct AnalysisTransitionCount: Codable, Equatable, Identifiable, Sendable {
-    let from: AnalysisApplication
-    let to: AnalysisApplication
+nonisolated struct UsageTransitionCount: Codable, Equatable, Identifiable, Sendable {
+    let from: UsageApplication
+    let to: UsageApplication
     var count: Int = 0
     var id: String { Self.identifier(from: from, to: to) }
 
-    static func identifier(from: AnalysisApplication, to: AnalysisApplication) -> String {
+    static func identifier(from: UsageApplication, to: UsageApplication) -> String {
         "\(from.bundleIdentifier.count):\(from.bundleIdentifier)\(to.bundleIdentifier)"
     }
 }
 
-nonisolated struct AnalysisWindowGeometry: Codable, Equatable, Sendable {
-    let application: AnalysisApplication
+nonisolated struct UsageWindowGeometry: Codable, Equatable, Sendable {
+    let application: UsageApplication
     let x: Double
     let y: Double
     let width: Double
@@ -68,22 +68,22 @@ nonisolated struct AnalysisWindowGeometry: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AnalysisLayoutOutcome: Equatable, Sendable {
+nonisolated struct UsageLayoutMeasurement: Equatable, Sendable {
     let action: String
     let source: String
     let status: String
     let successfulWindowCount: Int
     let failedWindowCount: Int
-    var windows: [AnalysisWindowGeometry] = []
+    var windows: [UsageWindowGeometry] = []
     // A failed or off-screen window still has an application identity even
     // when no usable geometry exists. Keep that safe identity for exclusion.
-    var participants: [AnalysisApplication] = []
+    var participants: [UsageApplication] = []
     // The user's original split proportions, before physical-pixel rounding.
     // Actual resulting geometry remains in windows.
     var layoutFrames: [CGRect] = []
 }
 
-nonisolated struct AnalysisLayoutCount: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct UsageLayoutCount: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let action: String
     let source: String
@@ -91,12 +91,12 @@ nonisolated struct AnalysisLayoutCount: Codable, Equatable, Identifiable, Sendab
     var count: Int
     var successfulWindowCount: Int
     var failedWindowCount: Int
-    let windows: [AnalysisWindowGeometry]
-    var participants: [AnalysisApplication] = []
+    let windows: [UsageWindowGeometry]
+    var participants: [UsageApplication] = []
     var layoutFrames: [CGRect] = []
 }
 
-extension AnalysisLayoutCount {
+extension UsageLayoutCount {
     private nonisolated enum CodingKeys: String, CodingKey {
         case id, action, source, status, count, successfulWindowCount, failedWindowCount, windows, participants, layoutFrames
     }
@@ -110,23 +110,23 @@ extension AnalysisLayoutCount {
         count = try values.decode(Int.self, forKey: .count)
         successfulWindowCount = try values.decode(Int.self, forKey: .successfulWindowCount)
         failedWindowCount = try values.decode(Int.self, forKey: .failedWindowCount)
-        windows = try values.decode([AnalysisWindowGeometry].self, forKey: .windows)
+        windows = try values.decode([UsageWindowGeometry].self, forKey: .windows)
         // Earlier local development archives only attributed usable geometry.
         // Retain that known identity without inventing failed participants.
-        participants = try values.decodeIfPresent([AnalysisApplication].self, forKey: .participants)
+        participants = try values.decodeIfPresent([UsageApplication].self, forKey: .participants)
             ?? windows.map(\.application)
         layoutFrames = try values.decodeIfPresent([CGRect].self, forKey: .layoutFrames) ?? []
     }
 }
 
-nonisolated struct AnalysisLayoutPattern: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct UsageLayoutPattern: Codable, Equatable, Identifiable, Sendable {
     let id: String
-    let windows: [AnalysisWindowGeometry]
+    let windows: [UsageWindowGeometry]
     var observedSeconds: TimeInterval
     var occurrences: Int
 }
 
-nonisolated struct AnalysisTimeBucket: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct UsageTimeBucket: Codable, Equatable, Identifiable, Sendable {
     let start: Date
     var applicationSeconds: [String: TimeInterval] = [:]
     var applicationIdleSeconds: [String: TimeInterval] = [:]
@@ -140,26 +140,45 @@ nonisolated struct AnalysisTimeBucket: Codable, Equatable, Identifiable, Sendabl
     var id: Date { start }
 }
 
-nonisolated struct AnalysisDaySummary: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct UsageDaySummary: Codable, Equatable, Identifiable, Sendable {
     let dateKey: String
     let date: Date
-    var applications: [AnalysisApplicationUsage] = []
-    var transitions: [AnalysisTransitionCount] = []
-    var layouts: [AnalysisLayoutCount] = []
-    var patterns: [AnalysisLayoutPattern] = []
+    var applications: [UsageApplicationUsage] = []
+    var transitions: [UsageTransitionCount] = []
+    var layouts: [UsageLayoutCount] = []
+    // Kept for reading and redacting existing archives; no new patterns are collected.
+    var patterns: [UsageLayoutPattern] = []
     var stateSeconds: [String: TimeInterval] = [:]
-    var buckets: [AnalysisTimeBucket] = []
+    var buckets: [UsageTimeBucket] = []
     // Optional so earlier archives keep “not collected” distinct from zero.
-    var openStatistics: AnalysisOpenStatistics? = nil
-    var openPeriods: [AnalysisOpenPeriod]? = nil
+    var openStatistics: UsageOpenStatistics? = nil
+    var openPeriods: [UsageOpenPeriod]? = nil
     var id: String { dateKey }
     var foregroundSeconds: TimeInterval { applications.reduce(0) { $0 + $1.foregroundSeconds } }
     var switchCount: Int { transitions.reduce(0) { $0 + $1.count } }
     var layoutCount: Int { layouts.filter { $0.source != "observed" }.reduce(0) { $0 + $1.count } }
     var observedWindowChangeCount: Int { layouts.filter { $0.action == "windowChange" }.reduce(0) { $0 + $1.count } }
     var observedSeconds: TimeInterval {
-        stateSeconds[AnalysisObservationState.foreground.rawValue, default: 0]
-            + stateSeconds[AnalysisObservationState.idle.rawValue, default: 0]
+        stateSeconds[UsageObservationState.foreground.rawValue, default: 0]
+            + stateSeconds[UsageObservationState.idle.rawValue, default: 0]
     }
     var isEmpty: Bool { stateSeconds.isEmpty && transitions.isEmpty && layouts.isEmpty && patterns.isEmpty && openStatistics == nil }
+
+    var switchingPairs: [UsageSwitchingPair] {
+        var pairs: [String: UsageSwitchingPair] = [:]
+        for transition in transitions where transition.count > 0 && transition.from != transition.to {
+            let apps = [transition.from, transition.to].sorted { $0.bundleIdentifier < $1.bundleIdentifier }
+            let id = UsageTransitionCount.identifier(from: apps[0], to: apps[1])
+            var pair = pairs[id] ?? UsageSwitchingPair(id: id, applications: apps, count: 0)
+            pair.count += transition.count
+            pairs[id] = pair
+        }
+        return pairs.values.sorted { $0.count == $1.count ? $0.id < $1.id : $0.count > $1.count }
+    }
+}
+
+nonisolated struct UsageSwitchingPair: Identifiable {
+    let id: String
+    let applications: [UsageApplication]
+    var count: Int
 }

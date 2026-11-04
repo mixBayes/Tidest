@@ -5,8 +5,8 @@ import CryptoKit
 /// Observes all regular apps, including background, minimized and other-Space
 /// windows. Unlike WindowCatalog, this never asks for titles or thumbnails.
 @MainActor
-final class AnalysisOpenInventoryCollector {
-    var onSnapshot: ((AnalysisOpenSnapshot, Date?, Date) -> Void)?
+final class UsageOpenInventoryCollector {
+    var onSnapshot: ((UsageOpenSnapshot, Date?, Date) -> Void)?
     private var running = false
     private var excluded = Set<String>()
     private var observers: [pid_t: AXObserver] = [:]
@@ -14,12 +14,12 @@ final class AnalysisOpenInventoryCollector {
     private var processDates: [pid_t: Date?] = [:]
     private var task: Task<Void, Never>?
     private var refreshPending = false
-    private var previous: (snapshot: AnalysisOpenSnapshot, date: Date, clock: ContinuousClock.Instant)?
+    private var previous: (snapshot: UsageOpenSnapshot, date: Date, clock: ContinuousClock.Instant)?
     private var generation = UUID()
     private var fallbackWindows: [pid_t: [(AXUIElement, String)]] = [:]
 
     private nonisolated struct Application: @unchecked Sendable {
-        let identity: AnalysisApplication
+        let identity: UsageApplication
         let processID: pid_t
         let launchDate: Date?
         let element: AXUIElement
@@ -73,7 +73,7 @@ final class AnalysisOpenInventoryCollector {
                   !excluded.contains(bundleID) else { return nil }
             let element = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(element, 0.1)
-            return Application(identity: AnalysisApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID),
+            return Application(identity: UsageApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID),
                 processID: app.processIdentifier, launchDate: WindowCatalog.processLaunchDate(app), element: element)
         }
         // Install creation observers before scanning, so changes during a scan
@@ -129,7 +129,7 @@ final class AnalysisOpenInventoryCollector {
             let result = AXObserverCreate(app.processID, { _, _, _, context in
                 guard let context else { return }
                 MainActor.assumeIsolated {
-                    Unmanaged<AnalysisOpenInventoryCollector>.fromOpaque(context).takeUnretainedValue().refresh()
+                    Unmanaged<UsageOpenInventoryCollector>.fromOpaque(context).takeUnretainedValue().refresh()
                 }
             }, &observer)
             guard result == .success, let observer else { continue }
@@ -183,7 +183,7 @@ final class AnalysisOpenInventoryCollector {
         }
         // Multiple processes of the same app still count as one application.
         let apps = Dictionary(results.map { ($0.app.identity.bundleIdentifier, $0.app.identity) }, uniquingKeysWith: { _, new in new })
-        let snapshot = AnalysisOpenSnapshot(applications: apps.values.sorted { $0.bundleIdentifier < $1.bundleIdentifier },
+        let snapshot = UsageOpenSnapshot(applications: apps.values.sorted { $0.bundleIdentifier < $1.bundleIdentifier },
             windows: readAnyWindows ? windows : nil)
         let date = Date()
         let clock = ContinuousClock.now

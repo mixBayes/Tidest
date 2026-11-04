@@ -4,42 +4,20 @@ import XCTest
 @testable import tidest
 
 @MainActor
-final class IntelligentAnalysisLayoutTests: XCTestCase {
-    func testObservedCompleteLayoutsRebuildWithoutChangingTheirGeometry() throws {
-        for startingPoint in [LayoutStartingPoint.columns, .grid, .largeLeft] {
-            let frames = startingPoint.makeRegion().leaves.map(\.frame)
-            let rebuilt = try XCTUnwrap(IntelligentAnalysisLayout.region(for: Array(frames.reversed())))
-            XCTAssertTrue(rebuilt.isValid)
-            XCTAssertTrue(rebuilt.hasSameLayout(as: startingPoint.makeRegion()))
-        }
-    }
-
-    func testIncompleteOrOverlappingWindowsDoNotInventASavedLayout() {
-        XCTAssertNil(IntelligentAnalysisLayout.region(for: [
-            CGRect(x: 0, y: 0, width: 0.6, height: 1), CGRect(x: 0.4, y: 0, width: 0.6, height: 1)
-        ]))
-        XCTAssertNil(IntelligentAnalysisLayout.region(for: [
-            CGRect(x: 0, y: 0, width: 0.4, height: 1), CGRect(x: 0.6, y: 0, width: 0.4, height: 1)
-        ]))
-        XCTAssertNil(IntelligentAnalysisLayout.region(for: [CGRect(x: 0, y: 0, width: 1, height: 1)]))
-        XCTAssertNil(IntelligentAnalysisLayout.region(for: [
-            CGRect(x: 0, y: 0, width: 0.05, height: 1), CGRect(x: 0.05, y: 0, width: 0.95, height: 1)
-        ]), "The editor cannot represent a 5% cell")
-    }
-
+final class UsageLayoutStatisticsTests: XCTestCase {
     func testGeometryUsesUsableAreaWithoutInventingFramesForOffscreenWindows() {
         let area = CGRect(x: 100, y: 40, width: 1000, height: 800)
-        XCTAssertEqual(IntelligentAnalysisLayout.normalized(CGRect(x: 600, y: 40, width: 500, height: 800), in: area),
+        XCTAssertEqual(UsageLayoutGeometry.normalized(CGRect(x: 600, y: 40, width: 500, height: 800), in: area),
                        CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
-        XCTAssertNil(IntelligentAnalysisLayout.normalized(CGRect(x: 100, y: 40, width: 1200, height: 800), in: area))
-        XCTAssertNil(IntelligentAnalysisLayout.normalized(nil, in: area))
-        XCTAssertNil(IntelligentAnalysisLayout.normalized(area, in: .zero))
+        XCTAssertNil(UsageLayoutGeometry.normalized(CGRect(x: 100, y: 40, width: 1200, height: 800), in: area))
+        XCTAssertNil(UsageLayoutGeometry.normalized(nil, in: area))
+        XCTAssertNil(UsageLayoutGeometry.normalized(area, in: .zero))
     }
 
     func testSingleOutcomeDoesNotTreatConstrainedPlacementAsExactSuccess() {
         let area = CGRect(x: 0, y: 0, width: 1000, height: 800)
         let item = window(bundle: "com.example.editor")
-        let result = IntelligentAnalysisLayoutOutcome.single(window: item, result: .constrained,
+        let result = UsageLayoutOutcome.single(window: item, result: .constrained,
             actual: CGRect(x: 0, y: 0, width: 600, height: 800), area: area)
         XCTAssertEqual(result.status, .partial)
         XCTAssertEqual(result.successfulWindowCount, 1)
@@ -61,17 +39,17 @@ final class IntelligentAnalysisLayoutTests: XCTestCase {
             LayoutWindowOutcome(choice: choices[1], requested: area, actual: area, status: .constrained),
             LayoutWindowOutcome(choice: choices[2], requested: area, actual: area, status: .unavailable)
         ]
-        let result = IntelligentAnalysisLayoutOutcome.combination(outcomes, action: .combination,
-            source: .suggestion, displays: [display])
+        let result = UsageLayoutOutcome.combination(outcomes, action: .combination,
+            source: .tidest, displays: [display])
         XCTAssertEqual(result.status, .partial)
         XCTAssertEqual(result.successfulWindowCount, 2)
         XCTAssertEqual(result.failedWindowCount, 1)
         XCTAssertEqual(result.constrainedWindowCount, 1)
-        XCTAssertEqual(result.source, .suggestion)
+        XCTAssertEqual(result.source, .tidest)
         XCTAssertNil(result.windows.last?.normalizedFrame, "A failed operation's preflight frame is not a preferred layout")
         XCTAssertEqual(result.windows.first?.displayGroup, 0, "Never expose the hardware's display identifier")
 
-        let restoration = IntelligentAnalysisLayoutOutcome.combination([
+        let restoration = UsageLayoutOutcome.combination([
             LayoutWindowOutcome(choice: choices[0], requested: area, actual: area, status: .restored)
         ], action: .undo, source: .tidest, displays: [display])
         XCTAssertEqual(restoration.action, .undo)
@@ -79,7 +57,7 @@ final class IntelligentAnalysisLayoutTests: XCTestCase {
     }
 
     func testUnknownApplicationIdentityStillCountsOperationWithoutInventingStableIdentity() {
-        let result = IntelligentAnalysisLayoutOutcome.single(window: window(bundle: nil), result: .unavailable,
+        let result = UsageLayoutOutcome.single(window: window(bundle: nil), result: .unavailable,
             actual: nil, area: CGRect(x: 0, y: 0, width: 1000, height: 800))
         XCTAssertEqual(result.failedWindowCount, 1)
         XCTAssertEqual(result.status, .failure)
@@ -90,10 +68,10 @@ final class IntelligentAnalysisLayoutTests: XCTestCase {
         let display = LayoutDisplay(id: 77, name: "Display", frame: CGRect(x: 0, y: 0, width: 1512, height: 900),
             visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 900), scale: 2, primaryTop: 900)
         let choice = LayoutWindowChoice(window: window(bundle: "com.example.editor"), processLaunchDate: nil)
-        let result = IntelligentAnalysisLayoutOutcome.combination([
+        let result = UsageLayoutOutcome.combination([
             LayoutWindowOutcome(choice: choice, requested: display.layoutArea, actual: display.layoutArea, status: .placed)
         ], action: .combination, source: .tidest, displays: [display],
-           unavailableApplications: [AnalysisApplication(bundleIdentifier: "com.example.browser", name: "Browser")])
+           unavailableApplications: [UsageApplication(bundleIdentifier: "com.example.browser", name: "Browser")])
         XCTAssertEqual(result.status, .partial)
         XCTAssertEqual(result.successfulWindowCount, 1)
         XCTAssertEqual(result.failedWindowCount, 1)

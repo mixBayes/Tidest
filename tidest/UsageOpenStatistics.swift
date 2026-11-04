@@ -3,12 +3,12 @@ import Foundation
 /// A title-free inventory at one observed instant. Nil windows means the
 /// inventory could not be read, rather than that every app has zero windows.
 /// Missing app keys are unreadable apps, never an invented zero-window sample.
-nonisolated struct AnalysisOpenSnapshot: Equatable, Sendable {
-    var applications: [AnalysisApplication]
+nonisolated struct UsageOpenSnapshot: Equatable, Sendable {
+    var applications: [UsageApplication]
     var windows: [String: Set<String>]?
 }
 
-nonisolated struct AnalysisOpenConcurrency: Codable, Equatable, Sendable {
+nonisolated struct UsageOpenConcurrency: Codable, Equatable, Sendable {
     var applications: Set<String>
     var windows: [String: Int]?
 
@@ -25,21 +25,21 @@ nonisolated struct AnalysisOpenConcurrency: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AnalysisOpenStatistics: Codable, Equatable, Sendable {
-    var applications: [AnalysisApplication] = []
+nonisolated struct UsageOpenStatistics: Codable, Equatable, Sendable {
+    var applications: [UsageApplication] = []
     var windows: [String: Set<String>]? = nil
-    var concurrency: [AnalysisOpenConcurrency] = []
+    var concurrency: [UsageOpenConcurrency] = []
 
     var applicationCount: Int { applications.count }
     var windowCount: Int? { windows.map { $0.values.reduce(0) { $0 + $1.count } } }
     var peakApplicationCount: Int { concurrency.map { $0.applications.count }.max() ?? 0 }
     var peakWindowCount: Int? { concurrency.compactMap { $0.windows?.values.reduce(0, +) }.max() }
-    var counts: AnalysisOpenCounts {
-        AnalysisOpenCounts(applications: applicationCount, windows: windowCount,
+    var counts: UsageOpenCounts {
+        UsageOpenCounts(applications: applicationCount, windows: windowCount,
             peakApplications: peakApplicationCount, peakWindows: peakWindowCount)
     }
 
-    mutating func record(_ snapshot: AnalysisOpenSnapshot) {
+    mutating func record(_ snapshot: UsageOpenSnapshot) {
         var byID = Dictionary(uniqueKeysWithValues: applications.map { ($0.bundleIdentifier, $0) })
         for app in snapshot.applications { byID[app.bundleIdentifier] = app }
         applications = byID.values.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
@@ -47,15 +47,15 @@ nonisolated struct AnalysisOpenStatistics: Codable, Equatable, Sendable {
             if windows == nil { windows = [:] }
             for (app, ids) in observed { windows?[app, default: []].formUnion(ids) }
         }
-        insertPeak(AnalysisOpenConcurrency(applications: Set(snapshot.applications.map(\.bundleIdentifier)),
+        insertPeak(UsageOpenConcurrency(applications: Set(snapshot.applications.map(\.bundleIdentifier)),
             windows: snapshot.windows?.mapValues(\.count)))
     }
 
-    private mutating func insertPeak(_ sample: AnalysisOpenConcurrency) {
+    private mutating func insertPeak(_ sample: UsageOpenConcurrency) {
         guard !concurrency.contains(where: { $0.dominates(sample) }) else { return }
         concurrency.removeAll { sample.dominates($0) }
         concurrency.append(sample)
-        // Stable encoding avoids fingerprint changes for equivalent samples.
+        // Equivalent samples keep the same encoded order.
         concurrency.sort { $0.applications.sorted().joined(separator: "|") < $1.applications.sorted().joined(separator: "|") }
     }
 
@@ -87,8 +87,8 @@ nonisolated struct AnalysisOpenStatistics: Codable, Equatable, Sendable {
     }
 }
 
-/// The only inventory data admitted to a model-service request: counts.
-nonisolated struct AnalysisOpenCounts: Codable, Equatable, Sendable {
+/// Counts shown in daily and half-hour statistics.
+nonisolated struct UsageOpenCounts: Codable, Equatable, Sendable {
     let applications: Int
     let windows: Int?
     let peakApplications: Int
@@ -99,9 +99,9 @@ nonisolated struct AnalysisOpenCounts: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AnalysisOpenPeriod: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct UsageOpenPeriod: Codable, Equatable, Identifiable, Sendable {
     let start: Date
-    var statistics = AnalysisOpenStatistics()
+    var statistics = UsageOpenStatistics()
     var id: Date { start }
 
     static func start(containing date: Date, calendar: Calendar) -> Date {
@@ -110,24 +110,24 @@ nonisolated struct AnalysisOpenPeriod: Codable, Equatable, Identifiable, Sendabl
     }
 }
 
-nonisolated struct AnalysisHalfHourSummary: Identifiable, Sendable {
+nonisolated struct UsageHalfHourSummary: Identifiable, Sendable {
     let start: Date
-    var openStatistics: AnalysisOpenStatistics?
+    var openStatistics: UsageOpenStatistics?
     var foregroundSeconds: TimeInterval = 0
     var observedSeconds: TimeInterval = 0
     var switchCount: Int = 0
     var id: Date { start }
 }
 
-extension AnalysisDaySummary {
-    nonisolated func halfHourSummaries(calendar: Calendar = .current) -> [AnalysisHalfHourSummary] {
-        var periods: [Date: AnalysisHalfHourSummary] = [:]
+extension UsageDaySummary {
+    nonisolated func halfHourSummaries(calendar: Calendar = .current) -> [UsageHalfHourSummary] {
+        var periods: [Date: UsageHalfHourSummary] = [:]
         for period in openPeriods ?? [] {
-            periods[period.start] = AnalysisHalfHourSummary(start: period.start, openStatistics: period.statistics)
+            periods[period.start] = UsageHalfHourSummary(start: period.start, openStatistics: period.statistics)
         }
         for bucket in buckets {
-            let start = AnalysisOpenPeriod.start(containing: bucket.start, calendar: calendar)
-            var period = periods[start] ?? AnalysisHalfHourSummary(start: start)
+            let start = UsageOpenPeriod.start(containing: bucket.start, calendar: calendar)
+            var period = periods[start] ?? UsageHalfHourSummary(start: start)
             period.foregroundSeconds += bucket.applicationSeconds.values.reduce(0, +)
             period.observedSeconds += bucket.stateSeconds["foreground", default: 0] + bucket.stateSeconds["idle", default: 0]
             period.switchCount += bucket.transitionCount

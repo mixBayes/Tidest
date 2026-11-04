@@ -3,20 +3,20 @@ import XCTest
 @testable import tidest
 
 @MainActor
-final class IntelligentAnalysisCollectorTests: XCTestCase {
-    private let editor = AnalysisApplication(bundleIdentifier: "test.editor", name: "Editor")
-    private let browser = AnalysisApplication(bundleIdentifier: "test.browser", name: "Browser")
+final class GlobalUsageCollectorTests: XCTestCase {
+    private let editor = UsageApplication(bundleIdentifier: "test.editor", name: "Editor")
+    private let browser = UsageApplication(bundleIdentifier: "test.browser", name: "Browser")
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
     func testFirstSampleEstablishesBaselineWithoutInventingEarlierActivity() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         let step = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         XCTAssertNil(step.interval)
         XCTAssertNil(step.transition)
     }
 
     func testActivationClosesDepartingApplicationAndCountsOneTransition() throws {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let step = timeline.advance(application: browser, state: .foreground, at: start.addingTimeInterval(10), uptime: 110)
         let interval = try XCTUnwrap(step.interval)
@@ -28,7 +28,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testExcludedApplicationBreaksTransitionChainAndHasNoStoredIdentity() throws {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let excluded = timeline.advance(application: nil, state: .excluded, at: start.addingTimeInterval(10), uptime: 110)
         let resumed = timeline.advance(application: browser, state: .foreground, at: start.addingTimeInterval(20), uptime: 120)
@@ -40,7 +40,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testIdleRetainsApplicationInsteadOfEquatingNoInputWithNoWork() throws {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .idle, at: start, uptime: 100)
         let step = timeline.advance(application: editor, state: .idle, at: start.addingTimeInterval(15), uptime: 115)
         XCTAssertEqual(try XCTUnwrap(step.interval).application, editor)
@@ -49,7 +49,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testLongForegroundSchedulingGapIsUnavailableAndDoesNotCountSwitch() throws {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let gap = timeline.advance(application: browser, state: .foreground, at: start.addingTimeInterval(120), uptime: 220)
         XCTAssertEqual(try XCTUnwrap(gap.interval).state, .unavailable)
@@ -61,8 +61,8 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testKnownLockAndSleepRemainDistinctAndNeverRetainForegroundApplication() throws {
-        for state in [AnalysisObservationState.locked, .sleeping] {
-            var timeline = AnalysisObservationTimeline()
+        for state in [UsageObservationState.locked, .sleeping] {
+            var timeline = UsageObservationTimeline()
             _ = timeline.advance(application: nil, state: state, at: start, uptime: 100)
             let resumed = timeline.advance(application: editor, state: .foreground,
                                            at: start.addingTimeInterval(3_600), uptime: 3_700)
@@ -73,7 +73,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testWallClockJumpDoesNotProduceInventedForegroundOrUnavailableDuration() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let jump = timeline.advance(application: browser, state: .foreground,
                                     at: start.addingTimeInterval(3_615), uptime: 115)
@@ -86,7 +86,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testMonthsLongWallClockJumpCreatesNoFictionalBuckets() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let jump = timeline.advance(application: editor, state: .foreground,
                                     at: start.addingTimeInterval(120 * 86_400), uptime: 115)
@@ -95,7 +95,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testBackwardClockHasNoNegativeDurationAndNextSampleHasFreshBaseline() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let jump = timeline.advance(application: editor, state: .foreground,
                                     at: start.addingTimeInterval(-100), uptime: 115)
@@ -106,7 +106,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testMissedActivationDoesNotAttributeUnknownSpanToDepartingApplication() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         let step = timeline.advance(application: browser, state: .foreground,
                                     at: start.addingTimeInterval(15), uptime: 115,
@@ -117,7 +117,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testPauseDeletionAndRestartCannotBridgeEarlierObservation() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
         timeline.reset()
         let resumed = timeline.advance(application: browser, state: .foreground,
@@ -127,16 +127,16 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testRepeatedFocusInSameApplicationDoesNotCountApplicationSwitch() {
-        var timeline = AnalysisObservationTimeline()
+        var timeline = UsageObservationTimeline()
         _ = timeline.advance(application: editor, state: .foreground, at: start, uptime: 100)
-        let renamed = AnalysisApplication(bundleIdentifier: editor.bundleIdentifier, name: "Changed display name")
+        let renamed = UsageApplication(bundleIdentifier: editor.bundleIdentifier, name: "Changed display name")
         let step = timeline.advance(application: renamed, state: .foreground,
                                     at: start.addingTimeInterval(5), uptime: 105)
         XCTAssertNil(step.transition)
     }
 
     func testWindowChangeRequiresConsecutiveObservedGeometry() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let id = UUID()
         let frame = CGRect(x: 100, y: 80, width: 800, height: 600)
         XCTAssertEqual(baseline.observe(windowID: id, frame: frame), false)
@@ -145,9 +145,9 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testCrossScreenOffscreenAndFullscreenChangesReachStatisticsWithoutSavingCoordinates() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let id = UUID()
-        let store = IntelligentAnalysisStore(persistChanges: false, now: { self.start })
+        let store = GlobalUsageStore(persistChanges: false, now: { self.start })
         store.enabled = true
         let frames = [
             CGRect(x: 100, y: 80, width: 800, height: 600),
@@ -172,11 +172,10 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
         XCTAssertEqual(day.layoutCount, 0)
         XCTAssertEqual(day.layouts.count, 1, "Count changes per app without persisting each window position")
         XCTAssertTrue(day.layouts.allSatisfy { $0.windows.isEmpty && $0.participants == [editor] })
-        XCTAssertTrue(AnalysisReviewBuilder.make(summary: day).suggestions.isEmpty)
     }
 
     func testUnreadableAndInvalidFramesBreakContinuityWithoutInventingChanges() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let id = UUID()
         let before = CGRect(x: 100, y: 80, width: 800, height: 600)
         let after = CGRect(x: -300, y: 80, width: 900, height: 700)
@@ -195,7 +194,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testUnobservableBoundaryDoesNotCountUnseenWindowChangesOnResume() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let id = UUID()
         _ = baseline.observe(windowID: id, frame: CGRect(x: 0, y: 40, width: 800, height: 600))
         baseline.reset()
@@ -203,7 +202,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testAnotherFocusedWindowEstablishesItsOwnBaseline() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let first = UUID()
         let frame = CGRect(x: 0, y: 40, width: 800, height: 600)
         _ = baseline.observe(windowID: first, frame: frame)
@@ -212,7 +211,7 @@ final class IntelligentAnalysisCollectorTests: XCTestCase {
     }
 
     func testProgrammaticLayoutRefreshesBaselineWithoutRecordingExternalChange() {
-        var baseline = AnalysisWindowObservationBaseline()
+        var baseline = UsageWindowObservationBaseline()
         let id = UUID()
         _ = baseline.observe(windowID: id, frame: CGRect(x: 0, y: 40, width: 800, height: 600))
         let applied = CGRect(x: 800, y: 40, width: 800, height: 600)

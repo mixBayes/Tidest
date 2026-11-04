@@ -4,6 +4,88 @@ import XCTest
 @testable import tidest
 
 final class MultiWindowLayoutServiceTests: XCTestCase {
+    @MainActor
+    func testBatchRaisesEachWindowOnceThenFocusesOnlyTheLastWindow() async {
+        let choices = (0..<3).map { _ in verificationOutcome().choice }
+        var events: [String] = []
+        await MultiWindowLayoutService.performReveal(choices, isAvailable: { _ in true }, raise: { choice in
+            events.append("raise:\(choice.id)")
+            return true
+        }, activate: { choice in events.append("focus:\(choice.id)") })
+        XCTAssertEqual(events, choices.map { "raise:\($0.id)" } + ["focus:\(choices[2].id)"])
+    }
+
+    @MainActor
+    func testBatchContinuesAfterUnavailableWindowAndFailedRaise() async {
+        let choices = (0..<4).map { _ in verificationOutcome().choice }
+        var raised: [UUID] = []
+        var focused: [UUID] = []
+        await MultiWindowLayoutService.performReveal(choices, isAvailable: { $0.id != choices[1].id }, raise: { choice in
+            raised.append(choice.id)
+            return choice.id != choices[2].id
+        }, activate: { focused.append($0.id) })
+        XCTAssertEqual(raised, [choices[0].id, choices[2].id, choices[3].id])
+        XCTAssertEqual(focused, [choices[3].id])
+    }
+
+    @MainActor
+    func testBatchDoesNotFocusAWindowThatClosesAfterBeingRaised() async {
+        let choice = verificationOutcome().choice
+        var raised = false
+        var focused = false
+        await MultiWindowLayoutService.performReveal([choice], isAvailable: { _ in !raised }, raise: { _ in
+            raised = true
+            return true
+        }, activate: { _ in focused = true })
+        XCTAssertTrue(raised)
+        XCTAssertFalse(focused)
+    }
+
+    @MainActor
+    func testCancelledBatchDoesNotRaiseOrActivateWindows() async {
+        let choice = verificationOutcome().choice
+        var events = 0
+        let task = Task {
+            await MultiWindowLayoutService.performReveal([choice], isAvailable: { _ in true },
+                raise: { _ in events += 1; return true }, activate: { _ in events += 1 })
+        }
+        task.cancel()
+        await task.value
+        XCTAssertEqual(events, 0)
+    }
+
+    func testTracingRecordsUnmatchedResizeWithoutChangingWindowOperations() async {
+        let requested = CGRect(x: 432, y: 33, width: 432, height: 1084)
+        func run(traced: Bool) async -> (WindowLayoutResult, [String], [String]) {
+            var frame = CGRect(x: 900, y: 60, width: 800, height: 600)
+            var operations: [String] = []
+            var events: [String] = []
+            let diagnose: ((String, CGRect?, String) -> Void)? = traced ? { event, actual, detail in
+                events.append("\(event) \(detail) width=\(actual?.width ?? -1)")
+            } : nil
+            let result = await MultiWindowLayoutService.performPlacement(in: requested,
+                readFrame: { operations.append("read"); return frame },
+                isSettable: { operations.append("settable:\($0)"); return true },
+                setSize: {
+                    operations.append("size:\($0)")
+                    frame.size = CGSize(width: 442, height: $0.height)
+                    return .success
+                },
+                setPosition: { operations.append("position:\($0)"); frame.origin = $0; return .success },
+                pause: { operations.append("pause"); return true }, diagnose: diagnose)
+            return (result, operations, events)
+        }
+        let plain = await run(traced: false)
+        let traced = await run(traced: true)
+        XCTAssertEqual(plain.0, traced.0)
+        XCTAssertEqual(plain.1, traced.1)
+        XCTAssertEqual(traced.0, .constrained)
+        XCTAssertTrue(traced.2.contains { $0.contains("wait.exhausted phase=resize.initial") && $0.contains("width=442.0") })
+        XCTAssertTrue(traced.2.contains { $0.contains("wait.exhausted phase=resize.afterMove") })
+        XCTAssertTrue(traced.2.contains { $0.contains("wait.poll phase=move.initial poll=1 matched=true") })
+        XCTAssertTrue(traced.2.contains { $0.contains("layout.end result=constrained") })
+    }
+
     func testVerificationIsQuietWhenAlignedAndOnlyWindowsBehindItOverlap() {
         let outcome = verificationOutcome()
         let findings = MultiWindowLayoutService.verificationFindings(for: outcome, actual: outcome.requested,

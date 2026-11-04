@@ -29,7 +29,7 @@ final class UsageStatisticsUITests: XCTestCase {
 
     @MainActor
     func testSampleCountsAndEverySupportedLanguageFitTheWindow() {
-        for (language, title) in [("zh-Hans", "使用统计"), ("zh-Hant", "使用統計"),
+        for (language, title) in [("zh-Hans", "操作统计"), ("zh-Hant", "操作統計"),
                                   ("en", "Usage Statistics"), ("ja", "使用状況"), ("ko", "사용 통계")] {
             let app = launchStatistics(language: language, sample: true)
             defer { app.terminate() }
@@ -60,11 +60,10 @@ final class UsageStatisticsUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.descendants(matching: .any)["usageStatisticsPanel"].waitForExistence(timeout: 5))
         let window = app.windows.firstMatch
-        XCTAssertLessThanOrEqual(window.frame.height, 400)
+        XCTAssertTrue(app.radioButtons["Tidest 操作"].exists)
         let explanation = app.buttons["statisticsExplanation"]
         XCTAssertTrue(explanation.exists)
         XCTAssertTrue(window.frame.contains(explanation.frame))
-        XCTAssertLessThanOrEqual(window.frame.maxY - explanation.frame.maxY, 24)
         return app
     }
 

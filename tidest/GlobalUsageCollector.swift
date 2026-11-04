@@ -2,31 +2,31 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 
-nonisolated struct AnalysisTimelineInterval: Equatable, Sendable {
-    let application: AnalysisApplication?
-    let state: AnalysisObservationState
+nonisolated struct UsageTimelineInterval: Equatable, Sendable {
+    let application: UsageApplication?
+    let state: UsageObservationState
     let start: Date
     let end: Date
 }
 
-nonisolated struct AnalysisTimelineTransition: Equatable, Sendable {
-    let from: AnalysisApplication
-    let to: AnalysisApplication
+nonisolated struct UsageTimelineTransition: Equatable, Sendable {
+    let from: UsageApplication
+    let to: UsageApplication
     let at: Date
 }
 
 /// The clock bookkeeping is separate from macOS observation so missed events,
 /// wall-clock changes and long scheduling gaps can be tested without monitoring
 /// another application. It never infers work or output from activity.
-nonisolated struct AnalysisObservationTimeline {
+nonisolated struct UsageObservationTimeline {
     struct Step {
-        var interval: AnalysisTimelineInterval?
-        var transition: AnalysisTimelineTransition?
+        var interval: UsageTimelineInterval?
+        var transition: UsageTimelineTransition?
         var continuityLost = false
     }
 
-    private(set) var application: AnalysisApplication?
-    private(set) var state: AnalysisObservationState = .unavailable
+    private(set) var application: UsageApplication?
+    private(set) var state: UsageObservationState = .unavailable
     private var date: Date?
     private var uptime: TimeInterval?
     let maximumForegroundGap: TimeInterval
@@ -35,10 +35,10 @@ nonisolated struct AnalysisObservationTimeline {
         self.maximumForegroundGap = maximumForegroundGap
     }
 
-    mutating func advance(application nextApplication: AnalysisApplication?, state nextState: AnalysisObservationState,
+    mutating func advance(application nextApplication: UsageApplication?, state nextState: UsageObservationState,
                           at nextDate: Date, uptime nextUptime: TimeInterval,
                           allowTransition: Bool = true,
-                          intervalStateOverride: AnalysisObservationState? = nil) -> Step {
+                          intervalStateOverride: UsageObservationState? = nil) -> Step {
         var result = Step()
         if let date, let uptime {
             let wallElapsed = nextDate.timeIntervalSince(date)
@@ -52,14 +52,14 @@ nonisolated struct AnalysisObservationTimeline {
             if clocksAgree {
                 let intervalState = reliable ? (intervalStateOverride ?? state) : .unavailable
                 let intervalApplication = intervalState == .foreground || intervalState == .idle ? application : nil
-                result.interval = AnalysisTimelineInterval(application: intervalApplication, state: intervalState,
+                result.interval = UsageTimelineInterval(application: intervalApplication, state: intervalState,
                                                           start: date, end: nextDate)
             }
             if reliable, allowTransition, intervalStateOverride == nil,
                foreground, nextState == .foreground || nextState == .idle,
                let application, let nextApplication,
                application.bundleIdentifier != nextApplication.bundleIdentifier {
-                result.transition = AnalysisTimelineTransition(from: application, to: nextApplication, at: nextDate)
+                result.transition = UsageTimelineTransition(from: application, to: nextApplication, at: nextDate)
             }
         }
         application = nextApplication
@@ -79,7 +79,7 @@ nonisolated struct AnalysisObservationTimeline {
 
 /// Only consecutive observations of the same focused window can establish a
 /// change. A focus switch or an unobservable interval starts a new baseline.
-nonisolated struct AnalysisWindowObservationBaseline {
+nonisolated struct UsageWindowObservationBaseline {
     private var windowID: UUID?
     private var frame: CGRect?
 
@@ -108,20 +108,19 @@ nonisolated struct AnalysisWindowObservationBaseline {
 /// Observes one foreground application and its focused window. No window title,
 /// document name, URL, screenshot, key event or pointer coordinate is requested.
 @MainActor
-final class IntelligentAnalysisCollector {
-    var onInterval: ((AnalysisApplication?, AnalysisObservationState, Date, Date) -> Void)?
-    var onTransition: ((AnalysisApplication, AnalysisApplication, Date) -> Void)?
-    var onWindowChange: ((AnalysisApplication, Date) -> Void)?
-    var onWindowObservationReset: (() -> Void)?
+final class GlobalUsageCollector {
+    var onInterval: ((UsageApplication?, UsageObservationState, Date, Date) -> Void)?
+    var onTransition: ((UsageApplication, UsageApplication, Date) -> Void)?
+    var onWindowChange: ((UsageApplication, Date) -> Void)?
     var onWindowAvailabilityChange: ((Bool) -> Void)?
-    var onOpenSnapshot: ((AnalysisOpenSnapshot, Date?, Date) -> Void)?
+    var onOpenSnapshot: ((UsageOpenSnapshot, Date?, Date) -> Void)?
     var shouldObserveWindowChanges: (() -> Bool)?
 
     private(set) var isRunning = false
     private let now: () -> Date
     private let uptime: () -> TimeInterval
     private let workspaceCenter = NSWorkspace.shared.notificationCenter
-    private var timeline = AnalysisObservationTimeline()
+    private var timeline = UsageObservationTimeline()
     private var excludedBundleIDs = Set<String>()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -137,9 +136,9 @@ final class IntelligentAnalysisCollector {
     private var focusedWindow: AXUIElement?
     private var windowRefreshTask: Task<Void, Never>?
     private var pendingWindowChangeSuppression = false
-    private var windowBaseline = AnalysisWindowObservationBaseline()
+    private var windowBaseline = UsageWindowObservationBaseline()
     private var trackedWindows: [TrackedWindow] = []
-    private let openInventory = AnalysisOpenInventoryCollector()
+    private let openInventory = UsageOpenInventoryCollector()
 
     private struct TrackedWindow {
         let processID: pid_t
@@ -149,7 +148,7 @@ final class IntelligentAnalysisCollector {
     }
 
     init(now: @escaping () -> Date = Date.init,
-         uptime: @escaping () -> TimeInterval = { IntelligentAnalysisCollector.continuousSeconds() }) {
+         uptime: @escaping () -> TimeInterval = { GlobalUsageCollector.continuousSeconds() }) {
         self.now = now
         self.uptime = uptime
         openInventory.onSnapshot = { [weak self] snapshot, start, date in
@@ -177,7 +176,6 @@ final class IntelligentAnalysisCollector {
                 timeline.reset()
                 clearWindowObserver()
                 trackedWindows.removeAll()
-                onWindowObservationReset?()
                 sample(allowTransition: false)
             }
             return
@@ -201,7 +199,6 @@ final class IntelligentAnalysisCollector {
         timeline.reset()
         trackedWindows.removeAll()
         clearWindowObserver()
-        onWindowObservationReset?()
         if isRunning { sample(allowTransition: false) }
     }
 
@@ -242,7 +239,6 @@ final class IntelligentAnalysisCollector {
         clearWindowObserver()
         trackedWindows.removeAll()
         timeline.reset()
-        onWindowObservationReset?()
         updateWindowAvailability(false)
     }
 
@@ -281,7 +277,6 @@ final class IntelligentAnalysisCollector {
                                                                  object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.trackedWindows.removeAll()
-                self?.onWindowObservationReset?()
                 self?.scheduleWindowRefresh()
             }
         }
@@ -299,7 +294,7 @@ final class IntelligentAnalysisCollector {
         sample(allowTransition: false)
         isSleeping = sleeping
         sample(allowTransition: false)
-        if sleeping { clearWindowObserver(); onWindowObservationReset?() }
+        if sleeping { clearWindowObserver() }
     }
 
     private func setLocked(_ locked: Bool) {
@@ -307,7 +302,7 @@ final class IntelligentAnalysisCollector {
         sample(allowTransition: false)
         isLocked = locked
         sample(allowTransition: false)
-        if locked { clearWindowObserver(); onWindowObservationReset?() }
+        if locked { clearWindowObserver() }
     }
 
     private func setSessionActive(_ active: Bool) {
@@ -315,7 +310,7 @@ final class IntelligentAnalysisCollector {
         sample(allowTransition: false)
         isSessionActive = active
         sample(allowTransition: false)
-        if !active { clearWindowObserver(); onWindowObservationReset?() }
+        if !active { clearWindowObserver() }
     }
 
     private func sample(allowTransition: Bool, detectMissedActivation: Bool = false,
@@ -325,7 +320,7 @@ final class IntelligentAnalysisCollector {
         let clock = uptime()
         let runningApplication = applicationOverride ?? NSWorkspace.shared.frontmostApplication
         let app = runningApplication.flatMap(Self.applicationIdentity)
-        let state: AnalysisObservationState
+        let state: UsageObservationState
         if isSleeping { state = .sleeping }
         else if isLocked { state = .locked }
         else if !isSessionActive || !Self.sessionIsOnConsole() { state = .unavailable }
@@ -348,25 +343,23 @@ final class IntelligentAnalysisCollector {
         if let transition = step.transition { onTransition?(transition.from, transition.to, transition.at) }
         if step.continuityLost {
             clearWindowObserver()
-            onWindowObservationReset?()
         }
         if let observedApplication, let runningApplication {
             updateWindowObserver(application: runningApplication, identity: observedApplication)
         } else {
             clearWindowObserver()
-            onWindowObservationReset?()
             updateWindowAvailability(false)
         }
         openInventory.configure(active: !isSleeping && !isLocked && isSessionActive && Self.sessionIsOnConsole(),
                                 excluded: excludedBundleIDs)
     }
 
-    private static func applicationIdentity(_ app: NSRunningApplication) -> AnalysisApplication? {
+    private static func applicationIdentity(_ app: NSRunningApplication) -> UsageApplication? {
         guard !app.isTerminated, app.activationPolicy == .regular,
               let bundleID = app.bundleIdentifier, !bundleID.isEmpty,
               bundleID != "com.apple.loginwindow" else { return nil }
-        let identity = AnalysisApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID)
-        return AnalysisApplication(bundleIdentifier: bundleID, name: identity.displayName)
+        let identity = UsageApplication(bundleIdentifier: bundleID, name: app.localizedName ?? bundleID)
+        return UsageApplication(bundleIdentifier: bundleID, name: identity.displayName)
     }
 
     private nonisolated static let clockOrigin = ContinuousClock.now
@@ -390,10 +383,9 @@ final class IntelligentAnalysisCollector {
         onWindowAvailabilityChange?(available)
     }
 
-    private func updateWindowObserver(application: NSRunningApplication, identity: AnalysisApplication) {
+    private func updateWindowObserver(application: NSRunningApplication, identity: UsageApplication) {
         guard AXIsProcessTrusted() else {
             clearWindowObserver()
-            onWindowObservationReset?()
             updateWindowAvailability(false)
             return
         }
@@ -405,7 +397,7 @@ final class IntelligentAnalysisCollector {
             let result = AXObserverCreate(application.processIdentifier, { _, _, _, context in
                 guard let context else { return }
                 MainActor.assumeIsolated {
-                    Unmanaged<IntelligentAnalysisCollector>.fromOpaque(context).takeUnretainedValue().scheduleWindowRefresh()
+                    Unmanaged<GlobalUsageCollector>.fromOpaque(context).takeUnretainedValue().scheduleWindowRefresh()
                 }
             }, &created)
             if result == .success, let observer = created {
@@ -441,12 +433,11 @@ final class IntelligentAnalysisCollector {
         }
     }
 
-    private func refreshFocusedWindow(application: NSRunningApplication, identity: AnalysisApplication, recordChange: Bool = true) {
+    private func refreshFocusedWindow(application: NSRunningApplication, identity: UsageApplication, recordChange: Bool = true) {
         guard AXIsProcessTrusted(), let axApplication,
               let value = AXAccess.value(axApplication, kAXFocusedWindowAttribute),
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
             windowBaseline.reset()
-            onWindowObservationReset?()
             updateWindowAvailability(false)
             return
         }
@@ -455,7 +446,6 @@ final class IntelligentAnalysisCollector {
         guard AXAccess.value(element, kAXRoleAttribute) as? String == kAXWindowRole,
               AXAccess.value(element, kAXMinimizedAttribute) as? Bool != true else {
             windowBaseline.reset()
-            onWindowObservationReset?()
             updateWindowAvailability(false)
             return
         }
@@ -485,7 +475,6 @@ final class IntelligentAnalysisCollector {
         guard let changed = windowBaseline.observe(windowID: previous.id, frame: AXAccess.frame(element),
                                                   recordChange: recordChange && !pendingWindowChangeSuppression
                                                     && shouldObserveWindowChanges?() != false) else {
-            onWindowObservationReset?()
             updateWindowAvailability(false)
             return
         }

@@ -51,14 +51,16 @@ nonisolated enum AXAccess {
         return id
     }
 
-    static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    static func value(_ element: AXUIElement, _ attribute: String,
+                      onError: ((String, AXError) -> Void)? = nil) -> CFTypeRef? {
         var result: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success else { return nil }
+        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &result)
+        guard error == .success else { onError?(attribute, error); return nil }
         return result
     }
-    static func frame(_ window: AXUIElement) -> CGRect? {
-        guard let position = value(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-              let size = value(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    static func frame(_ window: AXUIElement, onError: ((String, AXError) -> Void)? = nil) -> CGRect? {
+        guard let position = value(window, kAXPositionAttribute, onError: onError), CFGetTypeID(position) == AXValueGetTypeID(),
+              let size = value(window, kAXSizeAttribute, onError: onError), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         var dimensions = CGSize.zero
         guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { return nil }
@@ -209,7 +211,7 @@ final class WindowCatalog {
         Self.activateWindow(window)
     }
 
-    static func activateWindow(_ window: WindowItem) -> Bool {
+    static func activateWindow(_ window: WindowItem, raiseWindow: Bool = true) -> Bool {
         guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: window.processID), !app.isTerminated,
               window.applicationBundleIdentifier.map({ $0 == app.bundleIdentifier }) ?? true else { return false }
         AXUIElementSetMessagingTimeout(window.element, 1)
@@ -220,7 +222,10 @@ final class WindowCatalog {
         }
         // Select the concrete window before activating its app. Otherwise the
         // app can bring its previously focused window forward as well.
-        guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
+        // A layout batch has already raised this window and skips duplicate raises.
+        if raiseWindow {
+            guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
+        }
         var settable = DarwinBoolean(false)
         if AXUIElementIsAttributeSettable(window.element, kAXMainAttribute as CFString, &settable) == .success, settable.boolValue {
             _ = AXUIElementSetAttributeValue(window.element, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -233,7 +238,9 @@ final class WindowCatalog {
         // Empty options bring only the main/key window forward. Never use
         // AXFrontmost or activateAllWindows for a selected-window operation.
         guard app.activate(options: []) else { return false }
-        guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
+        if raiseWindow {
+            guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else { return false }
+        }
         return true
     }
 

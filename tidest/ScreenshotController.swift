@@ -22,6 +22,7 @@ final class ScreenshotController: NSObject {
     }
 
     func present() {
+        AppWindowLog.record("screenshot.present", detail: "presented=\(isPresented)")
         guard !isPresented else { return }
         previousApplication = NSWorkspace.shared.frontmostApplication
         beginSession()
@@ -30,6 +31,7 @@ final class ScreenshotController: NSObject {
 
     func dismiss() {
         guard isPresented else { return }
+        AppWindowLog.record("screenshot.dismiss", detail: "overlays=\(panels.count) pinned=\(pinnedImages.count) choosingFile=\(isChoosingFile)")
         generation = UUID()
         savePanel?.cancel(nil)
         savePanel = nil
@@ -48,8 +50,10 @@ final class ScreenshotController: NSObject {
         // it if a later system dialog actually activated Tidest.
         if NSApp.isActive, let application, !application.isTerminated,
            application.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            AppWindowLog.record("screenshot.restore-previous-app", detail: "previousPID=\(application.processIdentifier)")
             application.activate(options: [])
         }
+        AppWindowLog.record("screenshot.dismissed")
     }
 
     private func beginSession() {
@@ -192,6 +196,7 @@ final class ScreenshotController: NSObject {
         pinnedImages.append(pin)
         dismiss()
         pin.orderFrontRegardless()
+        AppWindowLog.record("screenshot.pin-ordered-front", window: pin)
     }
 
     private func showCaptureFailure() {

@@ -7,7 +7,7 @@ import OSLog
 @MainActor
 final class PinnedWindowsController {
     var onActivateCombination: (() -> Void)?
-    var onAnalysisLayoutOutcome: ((IntelligentAnalysisLayoutOutcome) -> Void)?
+    var onUsageLayoutOutcome: ((UsageLayoutOutcome) -> Void)?
     var isApplyingLayout: Bool { !layoutOperations.isEmpty }
     private var layoutOperations: Set<UUID> = []
     private struct PickedWindow {
@@ -1165,9 +1165,9 @@ final class PinnedWindowsController {
                     }
                 }
             }
-            let unavailableApplications = combination.root.leafIDs.compactMap { leaf -> AnalysisApplication? in
+            let unavailableApplications = combination.root.leafIDs.compactMap { leaf -> UsageApplication? in
                 guard choices[leaf] == nil, let saved = combination.windows[leaf] else { return nil }
-                return AnalysisApplication(bundleIdentifier: saved.applicationBundleIdentifier, name: saved.applicationName)
+                return UsageApplication(bundleIdentifier: saved.applicationBundleIdentifier, name: saved.applicationName)
             }
             let result = await applyCombinationLayout(requests, topology: topology,
                 unavailableApplications: unavailableApplications, layoutFrames: combination.root.leaves.map(\.frame))
@@ -1189,7 +1189,7 @@ final class PinnedWindowsController {
 
     func applyCombinationLayout(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay],
                                 restoring: Bool = false,
-                                unavailableApplications: [AnalysisApplication] = [],
+                                unavailableApplications: [UsageApplication] = [],
                                 layoutFrames: [CGRect] = []) async -> LayoutBatchResult {
         guard !requests.isEmpty || !unavailableApplications.isEmpty else { return LayoutBatchResult(outcomes: [], originals: []) }
         if previewMode {
@@ -1202,7 +1202,7 @@ final class PinnedWindowsController {
         layoutOperations.insert(operation)
         defer { layoutOperations.remove(operation) }
         let result = await combinationLayoutService.apply(requests, topology: topology, restoring: restoring)
-        onAnalysisLayoutOutcome?(.combination(result.outcomes, action: restoring ? .undo : .combination,
+        onUsageLayoutOutcome?(.combination(result.outcomes, action: restoring ? .undo : .combination,
                                               source: .tidest, displays: topology,
                                               unavailableApplications: unavailableApplications, layoutFrames: layoutFrames))
         return result

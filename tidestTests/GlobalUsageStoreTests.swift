@@ -3,9 +3,56 @@ import XCTest
 @testable import tidest
 
 @MainActor
-final class IntelligentAnalysisStoreTests: XCTestCase {
-    private let editor = AnalysisApplication(bundleIdentifier: "example.editor", name: "Editor")
-    private let browser = AnalysisApplication(bundleIdentifier: "example.browser", name: "Browser")
+final class GlobalUsageStoreTests: XCTestCase {
+    private let editor = UsageApplication(bundleIdentifier: "example.editor", name: "Editor")
+    private let browser = UsageApplication(bundleIdentifier: "example.browser", name: "Browser")
+
+    func testExistingAnalysisStatisticsAndCollectionPreferencesStillLoad() throws {
+        let (defaults, suite, url) = persistence()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        let date = instant("2026-11-03T04:00:00Z")
+        defaults.set(["enabled": true, "paused": true, "excludedBundleIDs": ["example.excluded"]],
+                     forKey: "intelligentAnalysis.preferences.v1")
+        // A literal version-1 archive from the former analysis feature. It must
+        // load without migration, including before inventory counts existed.
+        let archive: [String: Any] = ["version": 1, "days": [[
+            "dateKey": "2026-11-03", "date": calendar().startOfDay(for: date).timeIntervalSinceReferenceDate,
+            "applications": [["application": ["bundleIdentifier": "example.editor", "name": "Editor"],
+                              "foregroundSeconds": 120, "idleSeconds": 20]],
+            "transitions": [], "layouts": [], "patterns": [],
+            "stateSeconds": ["foreground": 100, "idle": 20], "buckets": []
+        ]]]
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: archive).write(to: url)
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        XCTAssertNil(store.storageError)
+        XCTAssertTrue(store.enabled)
+        XCTAssertTrue(store.paused)
+        XCTAssertEqual(store.excludedBundleIDs, ["example.excluded"])
+        XCTAssertEqual(store.daySummary(for: date).foregroundSeconds, 120)
+        XCTAssertEqual(store.daySummary(for: date).applications.first?.idleSeconds, 20)
+        XCTAssertNil(store.daySummary(for: date).openStatistics)
+        store.flush()
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        XCTAssertEqual(restarted.daySummary(for: date), store.daySummary(for: date))
+    }
+
+    func testSwitchingDetailsCombineBothDirectionsAndExcludeSelfTransitions() {
+        let date = instant("2026-11-03T04:00:00Z")
+        let notes = UsageApplication(bundleIdentifier: "example.notes", name: "Notes")
+        var summary = UsageDaySummary(dateKey: "2026-11-03", date: date)
+        summary.transitions = [
+            UsageTransitionCount(from: editor, to: browser, count: 4),
+            UsageTransitionCount(from: browser, to: editor, count: 3),
+            UsageTransitionCount(from: notes, to: browser, count: 2),
+            UsageTransitionCount(from: editor, to: editor, count: 20)
+        ]
+        XCTAssertEqual(summary.switchingPairs.map(\.count), [7, 2])
+        XCTAssertEqual(Set(summary.switchingPairs[0].applications), [editor, browser])
+    }
 
     func testCollectionRequiresOptInAndPauseStopsEveryKindOfStatistic() {
         let date = instant("2026-11-03T04:00:00Z")
@@ -48,7 +95,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let date = instant("2026-11-03T04:00:00Z")
         let store = makeStore(now: date)
         store.enabled = true
-        let states: [AnalysisObservationState] = [.foreground, .idle, .locked, .sleeping, .unavailable]
+        let states: [UsageObservationState] = [.foreground, .idle, .locked, .sleeping, .unavailable]
         for (index, state) in states.enumerated() {
             let start = date.addingTimeInterval(Double(index) * 60)
             store.recordForegroundInterval(application: editor, state: state, from: start, to: start.addingTimeInterval(60))
@@ -96,7 +143,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
 
     func testExclusionPreservesOtherAppsAndTheirBucketContributions() {
         let date = instant("2026-11-03T04:00:00Z")
-        let terminal = AnalysisApplication(bundleIdentifier: "example.terminal", name: "Terminal")
+        let terminal = UsageApplication(bundleIdentifier: "example.terminal", name: "Terminal")
         let store = makeStore(now: date)
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: date.addingTimeInterval(30))
@@ -119,7 +166,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let store = makeStore(now: date)
         store.enabled = true
         store.recordLayoutOutcome(outcome(), at: date)
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "partial", successfulWindowCount: 1, failedWindowCount: 0), at: date)
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "single", source: "tidest", status: "partial", successfulWindowCount: 1, failedWindowCount: 0), at: date)
         store.recordObservedWindowChange(for: editor, at: date)
         let day = store.daySummary(for: date)
         XCTAssertEqual(day.layoutCount, 2)
@@ -133,14 +180,14 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let (defaults, suite, url) = persistence()
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
         store.recordObservedWindowChange(for: editor, at: date)
         store.recordObservedWindowChange(for: editor, at: date)
         store.recordObservedWindowChange(for: browser, at: date)
         store.flush()
 
-        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         XCTAssertEqual(restarted.daySummary(for: date).observedWindowChangeCount, 3)
         XCTAssertTrue(restarted.daySummary(for: date).layouts.allSatisfy { $0.windows.isEmpty })
         restarted.excludedBundleIDs = [editor.bundleIdentifier]
@@ -158,15 +205,15 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let (defaults, suite, url) = persistence()
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "failure",
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "single", source: "tidest", status: "failure",
             successfulWindowCount: 0, failedWindowCount: 1, participants: [editor]), at: date)
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "failure",
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "single", source: "tidest", status: "failure",
             successfulWindowCount: 0, failedWindowCount: 1, participants: [browser]), at: date)
         XCTAssertEqual(store.daySummary(for: date).layouts.count, 2)
         store.flush()
-        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         XCTAssertEqual(restarted.daySummary(for: date).layoutCount, 2)
         restarted.excludedBundleIDs = [editor.bundleIdentifier]
         let day = restarted.daySummary(for: date)
@@ -175,7 +222,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         XCTAssertEqual(day.layouts.first?.failedWindowCount, 1)
         XCTAssertEqual(day.buckets.first?.layoutCount, 1)
         XCTAssertEqual(day.buckets.first?.layoutOutcomeCounts.count, 1)
-        restarted.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "failure",
+        restarted.recordLayoutOutcome(UsageLayoutMeasurement(action: "single", source: "tidest", status: "failure",
             successfulWindowCount: 0, failedWindowCount: 1, participants: [editor]), at: date)
         XCTAssertEqual(restarted.daySummary(for: date).layoutCount, 1)
         restarted.flush()
@@ -189,9 +236,9 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let date = instant("2026-11-03T04:00:00Z")
         let store = makeStore(now: date)
         store.enabled = true
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest", status: "failure",
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "combination", source: "tidest", status: "failure",
             successfulWindowCount: 0, failedWindowCount: 2, participants: [editor, browser]), at: date)
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest", status: "failure",
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "combination", source: "tidest", status: "failure",
             successfulWindowCount: 0, failedWindowCount: 2, participants: [browser, editor, editor]), at: date)
         let day = store.daySummary(for: date)
         XCTAssertEqual(day.layouts.count, 1)
@@ -204,18 +251,18 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let (defaults, suite, url) = persistence()
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
         let frames = [0.58, 0.581].map { ratio in
             [CGRect(x: 0, y: 0, width: ratio, height: 1), CGRect(x: ratio, y: 0, width: 1 - ratio, height: 1)]
         }
         for layout in frames {
-            store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest", status: "success",
+            store.recordLayoutOutcome(UsageLayoutMeasurement(action: "combination", source: "tidest", status: "success",
                 successfulWindowCount: 2, failedWindowCount: 0, windows: [geometry(editor), geometry(browser, x: 0.5)],
                 layoutFrames: layout), at: date)
         }
         store.flush()
-        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         let layouts = restarted.daySummary(for: date).layouts
         XCTAssertEqual(layouts.count, 2)
         XCTAssertEqual(layouts.map(\.layoutFrames), frames)
@@ -229,38 +276,16 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let frames = (0..<13).map { index in
             CGRect(x: Double(index) / 13, y: 0, width: 1.0 / 13, height: 1)
         }
-        store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest", status: "success",
+        store.recordLayoutOutcome(UsageLayoutMeasurement(action: "combination", source: "tidest", status: "success",
             successfulWindowCount: 13, failedWindowCount: 0, participants: [editor], layoutFrames: frames), at: date)
         XCTAssertEqual(store.daySummary(for: date).layoutCount, 1)
         XCTAssertEqual(store.daySummary(for: date).layouts.first?.layoutFrames, frames)
     }
 
-    func testStableLayoutsNeedRepeatedSimultaneousSnapshotsAndDoNotFillGaps() {
-        let date = instant("2026-11-03T04:00:00Z")
-        let store = makeStore(now: date)
-        store.enabled = true
-        let windows = [geometry(editor), geometry(browser, x: 0.5)]
-        store.recordWindowObservation(windows: windows, at: date)
-        store.recordWindowObservation(windows: Array(windows.reversed()), at: date.addingTimeInterval(15))
-        XCTAssertTrue(store.daySummary(for: date).patterns.isEmpty)
-        store.recordWindowObservation(windows: windows, at: date.addingTimeInterval(30))
-        store.recordWindowObservation(windows: windows, at: date.addingTimeInterval(45))
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.observedSeconds, 45)
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.occurrences, 1)
-        store.recordWindowObservation(windows: windows, at: date.addingTimeInterval(100))
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.observedSeconds, 45)
-        store.recordWindowObservation(windows: windows, at: date.addingTimeInterval(130))
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.observedSeconds, 75)
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.occurrences, 2)
-        store.resetWindowObservation()
-        store.recordWindowObservation(windows: [geometry(editor)], at: date.addingTimeInterval(145))
-        XCTAssertEqual(store.daySummary(for: date).patterns.first?.observedSeconds, 75)
-    }
-
     func testRetentionKeepsDailyTotalsAfterBucketsExpireThenDeletesOldDay() {
         var current = instant("2026-07-01T04:00:00Z")
         let start = current
-        let store = IntelligentAnalysisStore(persistChanges: false, calendar: calendar(), now: { current })
+        let store = GlobalUsageStore(persistChanges: false, calendar: calendar(), now: { current })
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: start, to: start.addingTimeInterval(60))
         current = instant("2026-08-15T04:00:00Z")
@@ -275,7 +300,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
     func testFallBackDayContainsBothRepeatedHoursWithoutDoubleCountingElapsedTime() {
         let start = instant("2026-11-01T07:00:00Z")
         let end = instant("2026-11-02T08:00:00Z")
-        let store = IntelligentAnalysisStore(persistChanges: false, calendar: calendar("America/Los_Angeles"), now: { end })
+        let store = GlobalUsageStore(persistChanges: false, calendar: calendar("America/Los_Angeles"), now: { end })
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: start, to: end)
         let day = store.daySummary(for: start)
@@ -287,7 +312,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let (defaults, suite, url) = persistence()
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: date.addingTimeInterval(60))
         store.recordObservedWindowChange(for: editor, at: date)
@@ -296,13 +321,12 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         for forbidden in ["sessionWindowID", "captureID", "title", "path", "urls", "screenshot", "keyCode"] {
             XCTAssertFalse(saved.contains("\"\(forbidden)\""))
         }
-        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         XCTAssertTrue(restarted.enabled)
         XCTAssertEqual(restarted.daySummary(for: date).foregroundSeconds, 60)
         XCTAssertEqual(restarted.daySummary(for: date).observedWindowChangeCount, 1)
         XCTAssertTrue(restarted.deleteHistory())
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-        XCTAssertEqual(restarted.historyDeletionRevision, 1)
         XCTAssertTrue(restarted.daySummary(for: date).isEmpty)
     }
 
@@ -313,7 +337,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try original.write(to: url)
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         XCTAssertNotNil(store.storageError)
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: date.addingTimeInterval(30))
@@ -332,7 +356,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let store = makeStore(now: date)
         store.enabled = true
         store.recordForegroundInterval(application: editor, from: date, to: Date(timeIntervalSince1970: .infinity))
-        store.recordLayoutOutcome(outcome(windows: [AnalysisWindowGeometry(application: editor, x: .greatestFiniteMagnitude, y: 0,
+        store.recordLayoutOutcome(outcome(windows: [UsageWindowGeometry(application: editor, x: .greatestFiniteMagnitude, y: 0,
             width: 0.5, height: 1, displayGroup: 0, isFocused: true)]), at: date)
         XCTAssertTrue(store.daySummary(for: date).isEmpty)
     }
@@ -346,14 +370,14 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
             (0, 0, 1.1, 1), (0, 0, 0.5, 1.1), (0.6, 0, 0.5, 1), (0, 0.6, 0.5, 0.5)
         ]
         for frame in invalidFrames {
-            let invalid = AnalysisWindowGeometry(application: editor, x: frame.0, y: frame.1,
+            let invalid = UsageWindowGeometry(application: editor, x: frame.0, y: frame.1,
                 width: frame.2, height: frame.3, displayGroup: 0, isFocused: true)
             XCTAssertFalse(invalid.isValid)
-            store.recordLayoutOutcome(AnalysisLayoutOutcome(action: "single", source: "tidest", status: "success",
+            store.recordLayoutOutcome(UsageLayoutMeasurement(action: "single", source: "tidest", status: "success",
                 successfulWindowCount: 1, failedWindowCount: 0, windows: [invalid], participants: [editor]), at: date)
         }
         XCTAssertTrue(store.daySummary(for: date).isEmpty)
-        XCTAssertTrue(AnalysisWindowGeometry(application: editor, x: 0, y: 0, width: 1, height: 1,
+        XCTAssertTrue(UsageWindowGeometry(application: editor, x: 0, y: 0, width: 1, height: 1,
             displayGroup: 0, isFocused: true).isValid)
     }
 
@@ -361,7 +385,7 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         let (defaults, suite, url) = persistence()
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let date = instant("2026-11-03T04:00:00Z")
-        let store = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let store = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         store.enabled = true
         store.recordLayoutOutcome(outcome(windows: [geometry(editor)]), at: date)
         store.flush()
@@ -375,15 +399,15 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
         archive["days"] = days
         let corrupt = try JSONSerialization.data(withJSONObject: archive)
         try corrupt.write(to: url)
-        let restarted = IntelligentAnalysisStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
+        let restarted = GlobalUsageStore(defaults: defaults, storageURL: url, calendar: calendar(), now: { date })
         XCTAssertNotNil(restarted.storageError)
         XCTAssertTrue(restarted.daySummary(for: date).isEmpty)
         restarted.flush()
         XCTAssertEqual(try Data(contentsOf: url), corrupt)
     }
 
-    private func makeStore(now: Date) -> IntelligentAnalysisStore {
-        IntelligentAnalysisStore(persistChanges: false, calendar: calendar(), now: { now })
+    private func makeStore(now: Date) -> GlobalUsageStore {
+        GlobalUsageStore(persistChanges: false, calendar: calendar(), now: { now })
     }
 
     private func calendar(_ zone: String = "Asia/Shanghai") -> Calendar {
@@ -394,17 +418,17 @@ final class IntelligentAnalysisStoreTests: XCTestCase {
 
     private func instant(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
 
-    private func outcome(windows: [AnalysisWindowGeometry] = []) -> AnalysisLayoutOutcome {
-        AnalysisLayoutOutcome(action: "combination", source: "tidest", status: "success",
+    private func outcome(windows: [UsageWindowGeometry] = []) -> UsageLayoutMeasurement {
+        UsageLayoutMeasurement(action: "combination", source: "tidest", status: "success",
             successfulWindowCount: 2, failedWindowCount: 0, windows: windows)
     }
 
-    private func geometry(_ app: AnalysisApplication, x: Double = 0) -> AnalysisWindowGeometry {
-        AnalysisWindowGeometry(application: app, x: x, y: 0, width: 0.5, height: 1, displayGroup: 0, isFocused: x == 0)
+    private func geometry(_ app: UsageApplication, x: Double = 0) -> UsageWindowGeometry {
+        UsageWindowGeometry(application: app, x: x, y: 0, width: 0.5, height: 1, displayGroup: 0, isFocused: x == 0)
     }
 
     private func persistence() -> (UserDefaults, String, URL) {
-        let suite = "IntelligentAnalysisStoreTests.\(UUID().uuidString)"
+        let suite = "GlobalUsageStoreTests.\(UUID().uuidString)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite).appendingPathComponent("history.json")
         return (UserDefaults(suiteName: suite)!, suite, url)
     }

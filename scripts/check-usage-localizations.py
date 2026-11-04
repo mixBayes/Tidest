@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check intelligent-analysis strings in all five app languages."""
+"""Check usage-statistics strings in all five app languages."""
 import json
 import re
 from pathlib import Path
@@ -7,8 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LANGUAGES = ("en", "zh-Hans", "zh-Hant", "ja", "ko")
 PAIR = re.compile(r'^("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*");\s*$', re.M)
-sources = [*ROOT.glob("tidest/*Analysis*.swift")]
-required = {"智能分析", "智能分析设置"}
+sources = [*ROOT.glob("tidest/*Usage*.swift")]
+required = {"操作统计", "Tidest 操作", "全局使用", "全局统计设置"}
 for source in sources:
     contents = re.sub(r"// BEGIN INTERNAL STRINGS.*?// END INTERNAL STRINGS", "", source.read_text(), flags=re.S)
     for literal in re.findall(r'"([^"\n\\]*)"', contents):
@@ -26,7 +26,7 @@ for language in LANGUAGES:
             errors.append(f"{language}: placeholder mismatch: {key}")
     for missing in sorted(required - table.keys()):
         errors.append(f"{language}: missing key: {missing}")
-    print(f"{language}: {len(required)} required analysis keys checked")
+    print(f"{language}: {len(required)} required usage keys checked")
 if errors:
     raise SystemExit("\n".join(errors))
-print("Analysis localization checks passed.")
+print("Usage localization checks passed.")

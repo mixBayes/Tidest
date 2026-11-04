@@ -68,10 +68,17 @@ final class LayoutPlacementHighlight {
     }
 
     func fadeOut() async {
+        await Self.fadeOutTogether([self])
+    }
+
+    /// One transaction reveals the completed layout. No region disappears
+    /// while another window is still being moved or brought forward.
+    static func fadeOutTogether(_ highlights: [LayoutPlacementHighlight], cover: NSWindow? = nil) async {
         await withCheckedContinuation { continuation in
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.15
-                panel.animator().alphaValue = 0
+                cover?.animator().alphaValue = 0
+                for highlight in highlights { highlight.panel.animator().alphaValue = 0 }
             }, completionHandler: { continuation.resume() })
         }
     }

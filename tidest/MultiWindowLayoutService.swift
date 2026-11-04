@@ -49,6 +49,7 @@ nonisolated struct LayoutWindowOutcome: Identifiable, Sendable {
     let requested: CGRect
     let actual: CGRect?
     let status: Status
+    var diagnostic: LayoutDiagnosticLog? = nil
     var id: UUID { choice.id }
 }
 
@@ -107,10 +108,12 @@ final class MultiWindowLayoutService {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             guard LayoutDisplay.current() == topology else {
+                outcomes.first?.diagnostic?.record("verification.skipped", detail: "reason=displayChanged")
                 Self.diagnostics.warning("Layout verification unavailable reason=displayChanged")
                 return
             }
             guard AXIsProcessTrusted() else {
+                outcomes.first?.diagnostic?.record("verification.skipped", detail: "reason=permissionDenied")
                 Self.diagnostics.warning("Layout verification unavailable reason=permissionDenied")
                 return
             }
@@ -125,10 +128,14 @@ final class MultiWindowLayoutService {
                         window.captureID != nil && AXAccess.windowID(window.element) == window.captureID
                     let frame: CGRect?
                     if identityValid, !Task.isCancelled {
-                        frame = AXAccess.frame(window.element)
+                        frame = Self.readFrame(outcome.choice, diagnostic: outcome.diagnostic)
                     } else { frame = nil }
-                    return (outcome, frame, Self.verificationFindings(for: outcome, actual: frame,
-                        stack: stack, ownProcessID: ownProcessID))
+                    let findings = Self.verificationFindings(for: outcome, actual: frame,
+                        stack: stack, ownProcessID: ownProcessID)
+                    let blockers = findings.occluders.map { "\($0.id):\($0.processID)" }.joined(separator: ",")
+                    outcome.diagnostic?.record("verification.final", choice: outcome.choice, requested: outcome.requested,
+                        actual: frame, detail: "status=\(outcome.status.rawValue) placementActual=\(String(describing: outcome.actual)) reasons=\(findings.reasons.joined(separator: ",")) occluders(window:pid)=\(blockers)")
+                    return (outcome, frame, findings)
                 }
             }
             let results = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
@@ -137,6 +144,7 @@ final class MultiWindowLayoutService {
                 let blockers = findings.occluders.map { "\($0.id):\($0.processID)" }.joined(separator: ",")
                 Self.diagnostics.warning("Layout verification mismatch window=\(outcome.id.uuidString, privacy: .public) pid=\(outcome.choice.window.processID) captureID=\(outcome.choice.window.captureID ?? 0) status=\(outcome.status.rawValue, privacy: .public) reasons=\(findings.reasons.joined(separator: ","), privacy: .public) requested=\(String(describing: outcome.requested), privacy: .public) actual=\(String(describing: frame), privacy: .public) occluders(window:pid)=\(blockers, privacy: .public)")
             }
+            await outcomes.first?.diagnostic?.flush()
         }
     }
 
@@ -185,14 +193,25 @@ final class MultiWindowLayoutService {
 
     func reveal(_ outcomes: [LayoutWindowOutcome], topology: [LayoutDisplay]) async {
         let choices = outcomes.filter { $0.status.isSuccess }.map(\.choice)
-        var activated: Set<pid_t> = []
-        // Activate each app once and let its activation finish. Interleaving
-        // app activation with window raising can cover earlier layout windows.
-        for choice in choices {
-            guard !Task.isCancelled, AXIsProcessTrusted(), LayoutDisplay.current() == topology else { return }
-            guard isAvailableForReveal(choice), activated.insert(choice.window.processID).inserted,
-                  let app = NSRunningApplication(processIdentifier: choice.window.processID) else { continue }
-            let activatedWindow = WindowCatalog.activateWindow(choice.window)
+        // Raise each selected window once, in layout order. Only the last
+        // successfully raised window receives focus; there is no app carousel.
+        await Self.performReveal(choices, isAvailable: { choice in
+            AXIsProcessTrusted() && LayoutDisplay.current() == topology && self.isAvailableForReveal(choice)
+        }, raise: { choice in
+            let diagnostic = outcomes.first(where: { $0.id == choice.id })?.diagnostic
+            diagnostic?.record("raise.request", choice: choice)
+            let error = AXUIElementPerformAction(choice.window.element, kAXRaiseAction as CFString)
+            diagnostic?.record("raise.returned", choice: choice, detail: "ax=\(error.rawValue)")
+            return error == .success
+        }, activate: { choice in
+            guard let app = NSRunningApplication(processIdentifier: choice.window.processID) else { return }
+            let diagnostic = outcomes.first(where: { $0.id == choice.id })?.diagnostic
+            await Self.logRevealFrame(choice, diagnostic: diagnostic, event: "activation.before", detail: "active=\(app.isActive)")
+            guard !Task.isCancelled, AXIsProcessTrusted(), LayoutDisplay.current() == topology,
+                  self.isAvailableForReveal(choice) else { return }
+            diagnostic?.record("activation.request", choice: choice)
+            let activatedWindow = WindowCatalog.activateWindow(choice.window, raiseWindow: false)
+            diagnostic?.record("activation.returned", choice: choice, detail: "accepted=\(activatedWindow) active=\(app.isActive)")
             if activatedWindow {
                 let clock = ContinuousClock()
                 let deadline = clock.now.advanced(by: .seconds(1))
@@ -201,24 +220,50 @@ final class MultiWindowLayoutService {
                     catch { return }
                 }
             }
+            await Self.logRevealFrame(choice, diagnostic: diagnostic, event: "activation.after",
+                detail: "accepted=\(activatedWindow) active=\(app.isActive)")
             #if DEBUG
             if !activatedWindow || !app.isActive {
                 Self.diagnostics.warning("Layout activation pid=\(choice.window.processID) selectedWindow=\(activatedWindow) active=\(app.isActive)")
             }
             #endif
-        }
-        // No more application switches after this point. Raise every selected
-        // window, including multiple windows belonging to the same application.
+        })
         for choice in choices {
-            guard !Task.isCancelled, AXIsProcessTrusted(), LayoutDisplay.current() == topology else { return }
-            guard isAvailableForReveal(choice) else { continue }
-            let raised = AXUIElementPerformAction(choice.window.element, kAXRaiseAction as CFString)
-            if raised != .success {
-                #if DEBUG
-                Self.diagnostics.warning("Layout raise pid=\(choice.window.processID) ax=\(raised.rawValue)")
-                #endif
-            }
+            guard !Task.isCancelled else { return }
+            await Self.logRevealFrame(choice, diagnostic: outcomes.first(where: { $0.id == choice.id })?.diagnostic,
+                event: "reveal.after")
         }
+    }
+
+    /// Shared by the real AX path and tests, including skipped/closed windows
+    /// and failed raises. One failure must not prevent other windows appearing.
+    static func performReveal(_ choices: [LayoutWindowChoice], isAvailable: (LayoutWindowChoice) -> Bool,
+                              raise: (LayoutWindowChoice) -> Bool,
+                              activate: (LayoutWindowChoice) async -> Void) async {
+        var focused: LayoutWindowChoice?
+        for choice in choices {
+            guard !Task.isCancelled else { return }
+            guard isAvailable(choice) else { continue }
+            if raise(choice) { focused = choice }
+        }
+        guard !Task.isCancelled, let focused, isAvailable(focused) else { return }
+        await activate(focused)
+    }
+
+    private nonisolated static func logRevealFrame(_ choice: LayoutWindowChoice, diagnostic: LayoutDiagnosticLog?,
+                                                   event: String, detail: String = "") async {
+        guard let diagnostic else { return }
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
+            diagnostic.record(event, choice: choice, actual: readFrame(choice, diagnostic: diagnostic), detail: detail)
+        }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private nonisolated static func readFrame(_ choice: LayoutWindowChoice, diagnostic: LayoutDiagnosticLog?) -> CGRect? {
+        AXAccess.frame(choice.window.element, onError: { attribute, error in
+            diagnostic?.record("read.error", choice: choice, detail: "attribute=\(attribute) ax=\(error.rawValue)")
+        })
     }
 
     private func isAvailableForReveal(_ choice: LayoutWindowChoice) -> Bool {
@@ -229,15 +274,20 @@ final class MultiWindowLayoutService {
     }
 
     /// Preflight the entire batch before the first write; revalidate topology and identity for each subsequent write.
-    func apply(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay], restoring: Bool = false) async -> LayoutBatchResult {
+    func apply(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay], restoring: Bool = false,
+               diagnostic: LayoutDiagnosticLog? = nil) async -> LayoutBatchResult {
         verificationTask?.cancel()
         guard !requests.isEmpty else { return LayoutBatchResult(outcomes: [], originals: []) }
+        let diagnostic = diagnostic ?? LayoutDiagnosticLog()
+        diagnostic.record("batch.begin", detail: "windows=\(requests.count) restoring=\(restoring) displays=\(topology.map { String($0.id) }.joined(separator: ","))")
         let initialStatus: LayoutWindowOutcome.Status?
         if LayoutDisplay.current() != topology { initialStatus = .displayChanged }
         else if !AXIsProcessTrusted() { initialStatus = .permissionDenied }
         else { initialStatus = nil }
         if let initialStatus {
-            return LayoutBatchResult(outcomes: requests.map { LayoutWindowOutcome(choice: $0.0, requested: $0.1, actual: nil, status: initialStatus) }, originals: [])
+            diagnostic.record("batch.skipped", detail: "reason=\(initialStatus.rawValue)")
+            return LayoutBatchResult(outcomes: requests.map { LayoutWindowOutcome(choice: $0.0, requested: $0.1,
+                actual: nil, status: initialStatus, diagnostic: diagnostic) }, originals: [])
         }
         var preflight: [UUID: CGRect] = [:]
         var failures: [UUID: LayoutWindowOutcome.Status] = [:]
@@ -246,6 +296,8 @@ final class MultiWindowLayoutService {
             if !identityMatches(choice) { failures[choice.id] = .unavailable; continue }
             let task = Task.detached(priority: .userInitiated) { Self.inspect(choice, requested: requested) }
             let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            diagnostic.record("preflight.result", choice: choice, requested: requested, actual: result.frame,
+                detail: "failure=\(String(describing: result.failure)) cachedMinimum=\(String(describing: choice.minimumSize))")
             if let frame = result.frame { preflight[choice.id] = frame }
             if let status = result.failure { failures[choice.id] = status }
         }
@@ -263,24 +315,46 @@ final class MultiWindowLayoutService {
                 let task = Task.detached(priority: .userInitiated) { () -> (LayoutWindowOutcome.Status, CGRect?, CGRect?) in
                     // Check membership in the current desktop again after every suspension.
                     let inspection = Self.inspect(choice, requested: requested)
+                    diagnostic.record("placement.begin", choice: choice, requested: requested, actual: inspection.frame,
+                        detail: "failure=\(String(describing: inspection.failure))")
                     if let failure = inspection.failure { return (failure, inspection.frame, nil) }
                     guard let original = inspection.frame else { return (.unavailable, nil, nil) }
                     let result = await Self.performPlacement(in: requested,
-                        readFrame: { AXAccess.frame(choice.window.element) },
-                        isSettable: { Self.isSettable(choice.window.element, $0) },
+                        readFrame: { Self.readFrame(choice, diagnostic: diagnostic) },
+                        isSettable: {
+                            let result = Self.isSettable(choice.window.element, $0)
+                            diagnostic.record("attribute.settable", choice: choice, detail: "attribute=\($0) result=\(String(describing: result))")
+                            return result
+                        },
                         setSize: {
-                            guard !Task.isCancelled, AXIsProcessTrusted(), Self.physicalTopologyMatches(topology) else { return .cannotComplete }
-                            return Self.setSize($0, of: choice.window.element)
+                            diagnostic.record("write.size.request", choice: choice, detail: "width=\($0.width) height=\($0.height)")
+                            guard !Task.isCancelled, AXIsProcessTrusted(), Self.physicalTopologyMatches(topology) else {
+                                diagnostic.record("write.size.skipped", choice: choice, detail: "cancelled=\(Task.isCancelled)")
+                                return .cannotComplete
+                            }
+                            let error = Self.setSize($0, of: choice.window.element)
+                            diagnostic.record("write.size.returned", choice: choice, detail: "ax=\(error.rawValue)")
+                            return error
                         },
                         setPosition: {
-                            guard !Task.isCancelled, AXIsProcessTrusted(), Self.physicalTopologyMatches(topology) else { return .cannotComplete }
-                            return Self.setPosition($0, of: choice.window.element)
+                            diagnostic.record("write.position.request", choice: choice, detail: "x=\($0.x) y=\($0.y)")
+                            guard !Task.isCancelled, AXIsProcessTrusted(), Self.physicalTopologyMatches(topology) else {
+                                diagnostic.record("write.position.skipped", choice: choice, detail: "cancelled=\(Task.isCancelled)")
+                                return .cannotComplete
+                            }
+                            let error = Self.setPosition($0, of: choice.window.element)
+                            diagnostic.record("write.position.returned", choice: choice, detail: "ax=\(error.rawValue)")
+                            return error
                         },
                         pause: {
                             do { try await Task.sleep(for: .milliseconds(50)); return !Task.isCancelled }
                             catch { return false }
+                        }, diagnose: { event, frame, detail in
+                            diagnostic.record(event, choice: choice, requested: requested, actual: frame, detail: detail)
                         })
-                    let actual = AXAccess.frame(choice.window.element)
+                    let actual = Self.readFrame(choice, diagnostic: diagnostic)
+                    diagnostic.record("placement.result", choice: choice, requested: requested, actual: actual,
+                        detail: "result=\(result)")
                     let status: LayoutWindowOutcome.Status
                     if !Self.physicalTopologyMatches(topology) { status = .displayChanged }
                     else if !AXIsProcessTrusted() { status = .permissionDenied }
@@ -303,8 +377,11 @@ final class MultiWindowLayoutService {
             #if DEBUG
             Self.diagnostics.notice("placement status=\(status.rawValue, privacy: .public) restoring=\(restoring) original=\(String(describing: preflight[choice.id]), privacy: .public) requested=\(String(describing: requested), privacy: .public) actual=\(String(describing: actual), privacy: .public)")
             #endif
-            outcomes.append(LayoutWindowOutcome(choice: choice, requested: requested, actual: actual, status: status))
+            diagnostic.record("window.result", choice: choice, requested: requested, actual: actual, detail: "status=\(status.rawValue)")
+            outcomes.append(LayoutWindowOutcome(choice: choice, requested: requested, actual: actual, status: status,
+                diagnostic: diagnostic))
         }
+        diagnostic.record("batch.end", detail: "cancelled=\(Task.isCancelled)")
         return LayoutBatchResult(outcomes: outcomes, originals: originals)
     }
 
@@ -313,11 +390,12 @@ final class MultiWindowLayoutService {
     nonisolated static func performPlacement(in requested: CGRect,
         readFrame: () -> CGRect?, isSettable: (String) -> Bool?,
         setSize: (CGSize) -> AXError, setPosition: (CGPoint) -> AXError,
-        pause: () async -> Bool) async -> WindowLayoutResult {
+        pause: () async -> Bool,
+        diagnose: ((String, CGRect?, String) -> Void)? = nil) async -> WindowLayoutResult {
         guard let resizable = isSettable(kAXSizeAttribute) else { return .unavailable }
         guard resizable else { return .unavailable }
         return await WindowLayoutService.performLayout(.full, in: requested, readFrame: readFrame,
-            isSettable: isSettable, setSize: setSize, setPosition: setPosition, pause: pause)
+            isSettable: isSettable, setSize: setSize, setPosition: setPosition, pause: pause, diagnose: diagnose)
     }
 
     private func identityMatches(_ choice: LayoutWindowChoice) -> Bool {

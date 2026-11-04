@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-nonisolated enum AnalysisActivityMetric: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum UsageActivityMetric: String, CaseIterable, Identifiable, Sendable {
     case opened, concurrent, duration, switches
     var id: String { rawValue }
     var titleKey: String {
@@ -25,7 +25,7 @@ nonisolated enum AnalysisActivityMetric: String, CaseIterable, Identifiable, Sen
         case .duration, .switches: [titleKey]
         }
     }
-    func values(in period: AnalysisHalfHourSummary?) -> [Double?] {
+    func values(in period: UsageHalfHourSummary?) -> [Double?] {
         guard let period else { return Array(repeating: nil, count: seriesKeys.count) }
         switch self {
         case .opened:
@@ -40,7 +40,7 @@ nonisolated enum AnalysisActivityMetric: String, CaseIterable, Identifiable, Sen
     }
 }
 
-nonisolated struct AnalysisActivityBin: Identifiable, Sendable {
+nonisolated struct UsageActivityBin: Identifiable, Sendable {
     let start: Date
     let end: Date
     let values: [Double?]
@@ -57,16 +57,16 @@ nonisolated struct AnalysisActivityBin: Identifiable, Sendable {
     }
 }
 
-nonisolated struct AnalysisActivityChartData: Sendable {
+nonisolated struct UsageActivityChartData: Sendable {
     let day: DateInterval
-    let bins: [AnalysisActivityBin]
+    let bins: [UsageActivityBin]
     let axisDates: [Date]
     let step: Double
     let upperBound: Double
     var ticks: [Double] { Array(stride(from: 0, through: upperBound, by: step)) }
     var hasValues: Bool { bins.contains { $0.values.contains { $0 != nil } } }
 
-    init(summary: AnalysisDaySummary, metric: AnalysisActivityMetric, now: Date, calendar: Calendar = .current) {
+    init(summary: UsageDaySummary, metric: UsageActivityMetric, now: Date, calendar: Calendar = .current) {
         let day = calendar.dateInterval(of: .day, for: summary.date)!
         self.day = day
         let periods = Dictionary(uniqueKeysWithValues: summary.halfHourSummaries(calendar: calendar).map { ($0.start, $0) })
@@ -74,7 +74,7 @@ nonisolated struct AnalysisActivityChartData: Sendable {
         // on DST days, without dropping or merging the repeated clock hour.
         bins = stride(from: day.start.timeIntervalSince1970, to: day.end.timeIntervalSince1970, by: 1800).map { instant in
             let start = Date(timeIntervalSince1970: instant)
-            return AnalysisActivityBin(start: start, end: min(day.end, start.addingTimeInterval(1800)),
+            return UsageActivityBin(start: start, end: min(day.end, start.addingTimeInterval(1800)),
                 values: metric.values(in: start <= now ? periods[start] : nil))
         }
         axisDates = [0, 4, 8, 12, 16, 20].compactMap {
@@ -92,26 +92,26 @@ nonisolated struct AnalysisActivityChartData: Sendable {
         }
     }
 
-    func bin(at date: Date) -> AnalysisActivityBin? {
+    func bin(at date: Date) -> UsageActivityBin? {
         guard date >= day.start, date < day.end else { return nil }
         return bins[Int(date.timeIntervalSince(day.start) / 1800)]
     }
 }
 
 @MainActor
-struct AnalysisActivityChart: View {
-    let summary: AnalysisDaySummary
+struct UsageActivityChart: View {
+    let summary: UsageDaySummary
     @ObservedObject var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
-    @State private var metric: AnalysisActivityMetric = .opened
+    @State private var metric: UsageActivityMetric = .opened
     @State private var selectedStart: Date?
     @State private var showsExplanation = false
-    @FocusState private var focusedMetric: AnalysisActivityMetric?
+    @FocusState private var focusedMetric: UsageActivityMetric?
     private let colors = [Color(red: 0.14, green: 0.51, blue: 0.35), Color(red: 0.32, green: 0.48, blue: 0.80)]
 
     var body: some View {
         let now = Date()
-        let data = AnalysisActivityChartData(summary: summary, metric: metric, now: now)
+        let data = UsageActivityChartData(summary: summary, metric: metric, now: now)
         let selected = data.bins.first { $0.start == selectedStart }
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .firstTextBaseline) {
@@ -129,7 +129,7 @@ struct AnalysisActivityChart: View {
                     }
                 }
                 Spacer()
-                Text(settings.text(metric.unitKey)).accessibilityIdentifier("analysisChartUnit")
+                Text(settings.text(metric.unitKey)).accessibilityIdentifier("globalUsageChartUnit")
             }.font(.system(size: 11)).foregroundStyle(.secondary)
 
             plot(data: data, selected: selected, now: now)
@@ -141,7 +141,7 @@ struct AnalysisActivityChart: View {
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                            .accessibilityIdentifier("analysisChartEmptyState")
+                            .accessibilityIdentifier("globalUsageChartEmptyState")
                     }
                 }
                 .focusable()
@@ -158,7 +158,7 @@ struct AnalysisActivityChart: View {
                 .onExitCommand { selectedStart = nil }
                 .accessibilityLabel(settings.text("使用变化图表"))
                 .accessibilityValue(selected.map { periodLabel($0) + " · " + readoutValue($0) } ?? "")
-                .accessibilityIdentifier("analysisActivityChart")
+                .accessibilityIdentifier("globalUsageActivityChart")
 
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
@@ -172,7 +172,7 @@ struct AnalysisActivityChart: View {
                     .buttonStyle(.plain)
                     .help(settings.text("统计说明"))
                     .accessibilityLabel(settings.text("统计说明"))
-                    .accessibilityIdentifier("analysisChartExplanation")
+                    .accessibilityIdentifier("globalUsageChartExplanation")
                     .popover(isPresented: $showsExplanation) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(settings.text("统计说明")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
@@ -197,7 +197,7 @@ struct AnalysisActivityChart: View {
         let primary = dark ? Color(white: 0.93) : Color(red: 34 / 255, green: 40 / 255, blue: 34 / 255)
         let secondary = dark ? Color(white: 0.70) : Color(red: 100 / 255, green: 107 / 255, blue: 102 / 255)
         return HStack(spacing: 3) {
-            ForEach(AnalysisActivityMetric.allCases) { option in
+            ForEach(UsageActivityMetric.allCases) { option in
                 let selected = metric == option
                 Button { metric = option } label: {
                     Text(settings.text(option.titleKey))
@@ -216,9 +216,9 @@ struct AnalysisActivityChart: View {
                 .buttonStyle(.plain)
                 .focused($focusedMetric, equals: option)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("analysisChartMetric-" + option.rawValue)
+                .accessibilityIdentifier("globalUsageChartMetric-" + option.rawValue)
                 .onMoveCommand { direction in
-                    let options = AnalysisActivityMetric.allCases
+                    let options = UsageActivityMetric.allCases
                     let index = options.firstIndex(of: option)!
                     let next: Int
                     switch direction {
@@ -239,10 +239,10 @@ struct AnalysisActivityChart: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(settings.text("统计指标"))
-        .accessibilityIdentifier("analysisChartMetricPicker")
+        .accessibilityIdentifier("globalUsageChartMetricPicker")
     }
 
-    private func plot(data: AnalysisActivityChartData, selected: AnalysisActivityBin?, now: Date) -> some View {
+    private func plot(data: UsageActivityChartData, selected: UsageActivityBin?, now: Date) -> some View {
         Chart {
             if now > data.day.start && now < data.day.end {
                 RectangleMark(xStart: .value("time", now), xEnd: .value("time", data.day.end),
@@ -330,7 +330,7 @@ struct AnalysisActivityChart: View {
         }
     }
 
-    private func readout(_ bin: AnalysisActivityBin) -> some View {
+    private func readout(_ bin: UsageActivityBin) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(periodLabel(bin)).font(.system(size: 11, weight: .semibold)).monospacedDigit()
             if bin.values.allSatisfy({ $0 == nil }) {
@@ -351,10 +351,10 @@ struct AnalysisActivityChart: View {
         .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.1)) }
         .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("analysisChartReadout")
+        .accessibilityIdentifier("globalUsageChartReadout")
     }
 
-    private func readoutValue(_ bin: AnalysisActivityBin) -> String {
+    private func readoutValue(_ bin: UsageActivityBin) -> String {
         if bin.values.allSatisfy({ $0 == nil }) { return settings.text("此时段未采集") }
         return metric.seriesKeys.enumerated().map { index, key in
             settings.text(key) + " " + (bin.values[index].map(displayValue) ?? "—")
@@ -381,5 +381,5 @@ struct AnalysisActivityChart: View {
         return formatter.string(from: date)
     }
 
-    private func periodLabel(_ bin: AnalysisActivityBin) -> String { clock(bin.start) + "–" + clock(bin.end) }
+    private func periodLabel(_ bin: UsageActivityBin) -> String { clock(bin.start) + "–" + clock(bin.end) }
 }

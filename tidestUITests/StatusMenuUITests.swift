@@ -18,14 +18,14 @@ final class StatusMenuUITests: XCTestCase {
 
         var previousTitle = "使用说明"
         for rightClick in [false, true] {
-            for (action, title) in [("showStatistics", "使用统计"), ("intelligentAnalysisMenuItem", "智能分析"),
+            for (action, title) in [("usageStatisticsMenuItem", "操作统计"),
                                     ("showAbout", "关于 Tidest"), ("showUsageGuide", "使用说明")] {
                 openPanel(action, in: app, rightClick: rightClick)
                 XCTAssertTrue(app.windows[title].waitForExistence(timeout: 3),
                               "A single selection must open \(title)")
                 app.windows[previousTitle].buttons[XCUIIdentifierCloseWindow].click()
-                // XCTest activation sends a reopen event, as can macOS when
-                // bringing a menu panel forward. It must retain that panel.
+                // Bringing the remaining panel forward must not create Settings.
+                // Explicit reopen events are covered separately in StatusMenuTests.
                 app.activate()
                 XCTAssertTrue(app.windows[title].exists)
                 XCTAssertFalse(app.windows["设置"].exists)

@@ -2,16 +2,16 @@ import Combine
 import Foundation
 
 @MainActor
-final class IntelligentAnalysisStore: ObservableObject {
-    static let shared: IntelligentAnalysisStore = {
+final class GlobalUsageStore: ObservableObject {
+    static let shared: GlobalUsageStore = {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--ui-preview-") })
             || NSClassFromString("XCTestCase") != nil
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return IntelligentAnalysisStore(persistChanges: false)
+            return GlobalUsageStore(persistChanges: false)
         }
         #endif
-        return IntelligentAnalysisStore()
+        return GlobalUsageStore()
     }()
 
     @Published var enabled: Bool {
@@ -30,7 +30,6 @@ final class IntelligentAnalysisStore: ObservableObject {
     }
     @Published private(set) var revision: UInt64 = 0
     @Published private(set) var privacyRevision: UInt64 = 0
-    @Published private(set) var historyDeletionRevision: UInt64 = 0
     @Published private(set) var storageError: String?
     // Availability is live UI state, not a claim that a missing observation was
     // a day with no window changes. Application statistics remain independent.
@@ -42,15 +41,15 @@ final class IntelligentAnalysisStore: ObservableObject {
     private let storageURL: URL
     private let calendar: Calendar
     private let now: () -> Date
-    private var days: [String: AnalysisDaySummary] = [:]
+    private var days: [String: UsageDaySummary] = [:]
     private var canWriteHistory = true
     private var saveTask: Task<Void, Never>?
-    private var observedLayout: (signature: String, windows: [AnalysisWindowGeometry], start: Date, last: Date, committed: Bool)?
+    // Retain the existing key and path so installed users keep their statistics.
     private static let preferencesKey = "intelligentAnalysis.preferences.v1"
 
     private struct Archive: Codable {
         let version: Int
-        let days: [AnalysisDaySummary]
+        let days: [UsageDaySummary]
     }
 
     init(defaults: UserDefaults = .standard, persistChanges: Bool = true,
@@ -89,33 +88,33 @@ final class IntelligentAnalysisStore: ObservableObject {
             .appendingPathComponent("com.mixbayes.tidest/IntelligentAnalysis/history-v1.json")
     }
 
-    func daySummary(for date: Date) -> AnalysisDaySummary {
-        days[dayKey(date)] ?? AnalysisDaySummary(dateKey: dayKey(date), date: calendar.startOfDay(for: date))
+    func daySummary(for date: Date) -> UsageDaySummary {
+        days[dayKey(date)] ?? UsageDaySummary(dateKey: dayKey(date), date: calendar.startOfDay(for: date))
     }
 
-    func recentSummaries(endingAt date: Date = Date(), limit: Int = 7) -> [AnalysisDaySummary] {
+    func recentSummaries(endingAt date: Date = Date(), limit: Int = 7) -> [UsageDaySummary] {
         guard limit > 0 else { return [] }
         let end = dayKey(date)
         return days.values.filter { $0.dateKey <= end }.sorted { $0.dateKey > $1.dateKey }.prefix(limit).map { $0 }
     }
 
-    func recordOpenSnapshot(_ snapshot: AnalysisOpenSnapshot, from start: Date? = nil, at date: Date = Date()) {
+    func recordOpenSnapshot(_ snapshot: UsageOpenSnapshot, from start: Date? = nil, at date: Date = Date()) {
         guard isCollecting, date.timeIntervalSince1970.isFinite,
               snapshot.applications.allSatisfy(\.isValid),
               Set(snapshot.applications.map(\.bundleIdentifier)).count == snapshot.applications.count,
               snapshot.windows?.keys.allSatisfy({ id in snapshot.applications.contains { $0.bundleIdentifier == id } }) ?? true,
               snapshot.windows?.values.allSatisfy({ $0.allSatisfy { !$0.isEmpty && $0.count <= 128 } }) ?? true else { return }
-        var included = AnalysisOpenSnapshot(applications: snapshot.applications.filter(isIncluded),
+        var included = UsageOpenSnapshot(applications: snapshot.applications.filter(isIncluded),
             windows: snapshot.windows.map { $0.filter { !excludedBundleIDs.contains($0.key) } })
         if included.windows?.isEmpty == true && !included.applications.isEmpty { included.windows = nil }
-        func record(_ summary: inout AnalysisDaySummary, at instant: Date) {
-            var total = summary.openStatistics ?? AnalysisOpenStatistics()
+        func record(_ summary: inout UsageDaySummary, at instant: Date) {
+            var total = summary.openStatistics ?? UsageOpenStatistics()
             total.record(included)
             summary.openStatistics = total
-            let periodStart = AnalysisOpenPeriod.start(containing: instant, calendar: calendar)
+            let periodStart = UsageOpenPeriod.start(containing: instant, calendar: calendar)
             var periods = summary.openPeriods ?? []
             let index = periods.firstIndex { $0.start == periodStart } ?? periods.endIndex
-            if index == periods.endIndex { periods.append(AnalysisOpenPeriod(start: periodStart)) }
+            if index == periods.endIndex { periods.append(UsageOpenPeriod(start: periodStart)) }
             periods[index].statistics.record(included)
             summary.openPeriods = periods.sorted { $0.start < $1.start }
         }
@@ -129,12 +128,12 @@ final class IntelligentAnalysisStore: ObservableObject {
         historyChanged()
     }
 
-    func recordForegroundInterval(application: AnalysisApplication?, state: AnalysisObservationState = .foreground,
+    func recordForegroundInterval(application: UsageApplication?, state: UsageObservationState = .foreground,
                                   from start: Date, to end: Date) {
         guard isCollecting, start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite,
               end > start else { return }
         let includedApplication = application.flatMap { isIncluded($0) ? $0 : nil }
-        let effectiveState: AnalysisObservationState
+        let effectiveState: UsageObservationState
         if application.map({ excludedBundleIDs.contains($0.bundleIdentifier) }) == true {
             effectiveState = .excluded
         } else if (state == .foreground || state == .idle) && includedApplication == nil {
@@ -148,7 +147,7 @@ final class IntelligentAnalysisStore: ObservableObject {
             if let app = includedApplication, effectiveState == .foreground || effectiveState == .idle {
                 let index = summary.applications.firstIndex { $0.id == app.bundleIdentifier }
                     ?? summary.applications.endIndex
-                if index == summary.applications.endIndex { summary.applications.append(AnalysisApplicationUsage(application: app)) }
+                if index == summary.applications.endIndex { summary.applications.append(UsageApplicationUsage(application: app)) }
                 summary.applications[index].application = app
                 summary.applications[index].foregroundSeconds += duration
                 if effectiveState == .idle {
@@ -161,36 +160,36 @@ final class IntelligentAnalysisStore: ObservableObject {
         historyChanged()
     }
 
-    func recordTransition(from: AnalysisApplication, to: AnalysisApplication, at date: Date = Date()) {
+    func recordTransition(from: UsageApplication, to: UsageApplication, at date: Date = Date()) {
         guard isCollecting, isIncluded(from), isIncluded(to), from.bundleIdentifier != to.bundleIdentifier,
               date.timeIntervalSince1970.isFinite else { return }
         mutate(at: date) { summary, bucket in
-            let id = AnalysisTransitionCount.identifier(from: from, to: to)
+            let id = UsageTransitionCount.identifier(from: from, to: to)
             if let index = summary.transitions.firstIndex(where: { $0.id == id }) {
                 summary.transitions[index].count += 1
             } else {
-                summary.transitions.append(AnalysisTransitionCount(from: from, to: to, count: 1))
+                summary.transitions.append(UsageTransitionCount(from: from, to: to, count: 1))
             }
             bucket.transitionPairCounts[id, default: 0] += 1
         }
         historyChanged()
     }
 
-    func recordLayoutOutcome(_ outcome: AnalysisLayoutOutcome, at date: Date = Date()) {
+    func recordLayoutOutcome(_ outcome: UsageLayoutMeasurement, at date: Date = Date()) {
         guard isCollecting, date.timeIntervalSince1970.isFinite,
               outcome.successfulWindowCount >= 0, outcome.failedWindowCount >= 0,
               !outcome.action.isEmpty, !outcome.status.isEmpty,
               outcome.participants.allSatisfy(isIncluded),
-              outcome.layoutFrames.allSatisfy(IntelligentAnalysisLayout.valid),
+              outcome.layoutFrames.allSatisfy(UsageLayoutGeometry.valid),
               outcome.windows.allSatisfy({ isIncluded($0.application) && $0.isValid }) else { return }
         let windows = canonicalWindows(outcome.windows)
-        var applicationsByID: [String: AnalysisApplication] = [:]
+        var applicationsByID: [String: UsageApplication] = [:]
         for app in outcome.participants + windows.map(\.application) { applicationsByID[app.bundleIdentifier] = app }
         let participants = applicationsByID.values.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
         let participantSignature = participants.map { "\($0.bundleIdentifier.utf8.count):\($0.bundleIdentifier)" }.joined(separator: ";")
         var signatureParts = [outcome.action, outcome.source, outcome.status, participantSignature,
                               windows.map(\.signature).joined(separator: ";")]
-        if !outcome.layoutFrames.isEmpty { signatureParts.append(IntelligentAnalysisLayout.signature(for: outcome.layoutFrames)) }
+        if !outcome.layoutFrames.isEmpty { signatureParts.append(UsageLayoutGeometry.signature(for: outcome.layoutFrames)) }
         let id = signatureParts.joined(separator: ":")
         mutate(at: date) { summary, bucket in
             if let index = summary.layouts.firstIndex(where: { $0.id == id }) {
@@ -198,7 +197,7 @@ final class IntelligentAnalysisStore: ObservableObject {
                 summary.layouts[index].successfulWindowCount += outcome.successfulWindowCount
                 summary.layouts[index].failedWindowCount += outcome.failedWindowCount
             } else {
-                summary.layouts.append(AnalysisLayoutCount(id: id, action: outcome.action, source: outcome.source,
+                summary.layouts.append(UsageLayoutCount(id: id, action: outcome.action, source: outcome.source,
                     status: outcome.status, count: 1, successfulWindowCount: outcome.successfulWindowCount,
                     failedWindowCount: outcome.failedWindowCount, windows: windows, participants: participants,
                     layoutFrames: outcome.layoutFrames))
@@ -209,53 +208,12 @@ final class IntelligentAnalysisStore: ObservableObject {
         historyChanged()
     }
 
-    func recordObservedWindowChange(for application: AnalysisApplication, at date: Date = Date()) {
+    func recordObservedWindowChange(for application: UsageApplication, at date: Date = Date()) {
         // Counting a change needs an application identity, not a layout that
         // fits one screen. Raw AX coordinates remain in the collector only.
-        recordLayoutOutcome(AnalysisLayoutOutcome(action: "windowChange", source: "observed", status: "observed",
+        recordLayoutOutcome(UsageLayoutMeasurement(action: "windowChange", source: "observed", status: "observed",
             successfulWindowCount: 0, failedWindowCount: 0, participants: [application]), at: date)
     }
-
-    // Only a repeated, unchanged snapshot is evidence of a stable layout.
-    // A gap exceeding 30 seconds starts a new observation; it does not fill in
-    // sleep, pause or missing-data time using the last known window positions.
-    func recordWindowObservation(windows: [AnalysisWindowGeometry], at date: Date = Date()) {
-        guard isCollecting, date.timeIntervalSince1970.isFinite, windows.count >= 2,
-              windows.allSatisfy({ $0.isValid && isIncluded($0.application) }) else {
-            resetWindowObservation()
-            return
-        }
-        let windows = canonicalWindows(windows)
-        let signature = windows.map(\.signature).joined(separator: ";")
-        guard let previous = observedLayout, previous.signature == signature,
-              date > previous.last, date.timeIntervalSince(previous.last) <= 30 else {
-            observedLayout = (signature, windows, date, date, false)
-            return
-        }
-        let stableDuration = date.timeIntervalSince(previous.start)
-        guard stableDuration >= 30 else {
-            observedLayout = (signature, windows, previous.start, date, false)
-            return
-        }
-        let from = previous.committed ? previous.last : previous.start
-        var countedDayKeys = Set<String>()
-        forEachSegment(from: from, to: date) { summary, _, duration in
-            if let index = summary.patterns.firstIndex(where: { $0.id == signature }) {
-                summary.patterns[index].observedSeconds += duration
-                if !previous.committed && countedDayKeys.insert(summary.dateKey).inserted {
-                    summary.patterns[index].occurrences += 1
-                }
-            } else {
-                summary.patterns.append(AnalysisLayoutPattern(id: signature, windows: windows,
-                    observedSeconds: duration, occurrences: 1))
-                countedDayKeys.insert(summary.dateKey)
-            }
-        }
-        observedLayout = (signature, windows, previous.start, date, true)
-        historyChanged()
-    }
-
-    func resetWindowObservation() { observedLayout = nil }
 
     func pruneHistory() {
         let previous = days
@@ -271,9 +229,7 @@ final class IntelligentAnalysisStore: ObservableObject {
         saveTask?.cancel()
         saveTask = nil
         days = [:]
-        resetWindowObservation()
         privacyRevision &+= 1
-        historyDeletionRevision &+= 1
         revision &+= 1
         guard persistChanges else { storageError = nil; return true }
         do {
@@ -283,7 +239,7 @@ final class IntelligentAnalysisStore: ObservableObject {
             return true
         } catch {
             canWriteHistory = false
-            storageError = "分析历史未能删除，请重试。"
+            storageError = "统计历史未能删除，请重试。"
             return false
         }
     }
@@ -295,7 +251,6 @@ final class IntelligentAnalysisStore: ObservableObject {
     }
 
     private func settingsChanged() {
-        resetWindowObservation()
         privacyRevision &+= 1
         if persistChanges {
             defaults.set(["enabled": enabled, "paused": paused,
@@ -303,9 +258,9 @@ final class IntelligentAnalysisStore: ObservableObject {
         }
     }
 
-    private func isIncluded(_ app: AnalysisApplication) -> Bool { app.isValid && !excludedBundleIDs.contains(app.bundleIdentifier) }
+    private func isIncluded(_ app: UsageApplication) -> Bool { app.isValid && !excludedBundleIDs.contains(app.bundleIdentifier) }
 
-    private func canonicalWindows(_ windows: [AnalysisWindowGeometry]) -> [AnalysisWindowGeometry] {
+    private func canonicalWindows(_ windows: [UsageWindowGeometry]) -> [UsageWindowGeometry] {
         windows.sorted { $0.signature < $1.signature }
     }
 
@@ -318,19 +273,19 @@ final class IntelligentAnalysisStore: ObservableObject {
         Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 300) * 300)
     }
 
-    private func mutate(at date: Date, _ body: (inout AnalysisDaySummary, inout AnalysisTimeBucket) -> Void) {
+    private func mutate(at date: Date, _ body: (inout UsageDaySummary, inout UsageTimeBucket) -> Void) {
         let key = dayKey(date)
-        var summary = days[key] ?? AnalysisDaySummary(dateKey: key, date: calendar.startOfDay(for: date))
+        var summary = days[key] ?? UsageDaySummary(dateKey: key, date: calendar.startOfDay(for: date))
         let start = bucketStart(date)
         let index = summary.buckets.firstIndex { $0.start == start } ?? summary.buckets.endIndex
-        var bucket = index < summary.buckets.count ? summary.buckets[index] : AnalysisTimeBucket(start: start)
+        var bucket = index < summary.buckets.count ? summary.buckets[index] : UsageTimeBucket(start: start)
         body(&summary, &bucket)
         if index == summary.buckets.count { summary.buckets.append(bucket) } else { summary.buckets[index] = bucket }
         days[key] = summary
     }
 
     private func forEachSegment(from start: Date, to end: Date,
-                                _ body: (inout AnalysisDaySummary, inout AnalysisTimeBucket, TimeInterval) -> Void) {
+                                _ body: (inout UsageDaySummary, inout UsageTimeBucket, TimeInterval) -> Void) {
         // Older inputs cannot recreate statistics beyond the retention window.
         let earliest = calendar.date(byAdding: .day, value: -89, to: calendar.startOfDay(for: now())) ?? start
         var cursor = max(start, earliest)
@@ -392,9 +347,9 @@ final class IntelligentAnalysisStore: ObservableObject {
                     return period
                 }
             }
-            summary.stateSeconds[AnalysisObservationState.foreground.rawValue] = max(0, summary.stateSeconds[AnalysisObservationState.foreground.rawValue, default: 0] - removedSeconds + removedIdle)
-            summary.stateSeconds[AnalysisObservationState.idle.rawValue] = max(0, summary.stateSeconds[AnalysisObservationState.idle.rawValue, default: 0] - removedIdle)
-            summary.stateSeconds[AnalysisObservationState.excluded.rawValue, default: 0] += removedSeconds
+            summary.stateSeconds[UsageObservationState.foreground.rawValue] = max(0, summary.stateSeconds[UsageObservationState.foreground.rawValue, default: 0] - removedSeconds + removedIdle)
+            summary.stateSeconds[UsageObservationState.idle.rawValue] = max(0, summary.stateSeconds[UsageObservationState.idle.rawValue, default: 0] - removedIdle)
+            summary.stateSeconds[UsageObservationState.excluded.rawValue, default: 0] += removedSeconds
             // Keep per-application bucket totals so exclusion can remove exactly
             // that application's contribution without discarding other apps or
             // leaving its activity hidden inside an unattributed counter.
@@ -404,9 +359,9 @@ final class IntelligentAnalysisStore: ObservableObject {
                 let idle = bucket.applicationIdleSeconds.filter { excludedBundleIDs.contains($0.key) }.values.reduce(0, +)
                 bucket.applicationSeconds = bucket.applicationSeconds.filter { !excludedBundleIDs.contains($0.key) }
                 bucket.applicationIdleSeconds = bucket.applicationIdleSeconds.filter { !excludedBundleIDs.contains($0.key) }
-                bucket.stateSeconds[AnalysisObservationState.foreground.rawValue] = max(0, bucket.stateSeconds[AnalysisObservationState.foreground.rawValue, default: 0] - seconds + idle)
-                bucket.stateSeconds[AnalysisObservationState.idle.rawValue] = max(0, bucket.stateSeconds[AnalysisObservationState.idle.rawValue, default: 0] - idle)
-                bucket.stateSeconds[AnalysisObservationState.excluded.rawValue, default: 0] += seconds
+                bucket.stateSeconds[UsageObservationState.foreground.rawValue] = max(0, bucket.stateSeconds[UsageObservationState.foreground.rawValue, default: 0] - seconds + idle)
+                bucket.stateSeconds[UsageObservationState.idle.rawValue] = max(0, bucket.stateSeconds[UsageObservationState.idle.rawValue, default: 0] - idle)
+                bucket.stateSeconds[UsageObservationState.excluded.rawValue, default: 0] += seconds
                 bucket.transitionPairCounts = bucket.transitionPairCounts.filter { !removedTransitionIDs.contains($0.key) }
                 bucket.layoutOutcomeCounts = bucket.layoutOutcomeCounts.filter { !removedLayoutIDs.contains($0.key) }
                 bucket.observedWindowChangeCounts = bucket.observedWindowChangeCounts.filter { !removedLayoutIDs.contains($0.key) }
@@ -428,14 +383,14 @@ final class IntelligentAnalysisStore: ObservableObject {
         }
     }
 
-    private static func validSummary(_ summary: AnalysisDaySummary) -> Bool {
+    private static func validSummary(_ summary: UsageDaySummary) -> Bool {
         summary.date.timeIntervalSince1970.isFinite && summary.dateKey.count == 10
             && summary.applications.allSatisfy { $0.application.isValid && $0.foregroundSeconds.isFinite && $0.foregroundSeconds >= 0 && $0.idleSeconds.isFinite && $0.idleSeconds >= 0 && $0.idleSeconds <= $0.foregroundSeconds }
             && summary.stateSeconds.values.allSatisfy { $0.isFinite && $0 >= 0 }
             && summary.transitions.allSatisfy { $0.from.isValid && $0.to.isValid && $0.count >= 0 }
             && summary.layouts.allSatisfy { $0.count >= 0 && $0.successfulWindowCount >= 0 && $0.failedWindowCount >= 0
                 && $0.windows.allSatisfy(\.isValid) && $0.participants.allSatisfy(\.isValid)
-                && $0.layoutFrames.allSatisfy(IntelligentAnalysisLayout.valid) }
+                && $0.layoutFrames.allSatisfy(UsageLayoutGeometry.valid) }
             && summary.patterns.allSatisfy { $0.observedSeconds.isFinite && $0.observedSeconds >= 0 && $0.occurrences >= 0 && $0.windows.allSatisfy(\.isValid) }
             && (summary.openStatistics?.isValid ?? true)
             && (summary.openPeriods?.allSatisfy { $0.start.timeIntervalSince1970.isFinite && $0.statistics.isValid } ?? true)

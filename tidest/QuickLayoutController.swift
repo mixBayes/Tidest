@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 final class QuickLayoutController {
     private(set) var isPresented = false
     var isApplying: Bool { !layoutTasks.isEmpty }
-    var onAnalysisLayoutOutcome: ((IntelligentAnalysisLayoutOutcome) -> Void)?
+    var onUsageLayoutOutcome: ((UsageLayoutOutcome) -> Void)?
 
     private let settings: AppSettings
     private let service = WindowLayoutService()
@@ -165,10 +165,10 @@ final class QuickLayoutController {
             }
             let result = placement.result
             layoutTasks[operation] = nil
-            // Analysis records the completed operation, even if a newer panel
+            // Usage statistics record the completed operation, even if a newer panel
             // now owns its visual feedback. Preview samples never enter history.
             if !preview {
-                onAnalysisLayoutOutcome?(.single(window: target.window, result: result,
+                onUsageLayoutOutcome?(.single(window: target.window, result: result,
                                                  actual: placement.frame, area: area))
             }
             // A later shortcut or selection owns feedback and keyboard focus.

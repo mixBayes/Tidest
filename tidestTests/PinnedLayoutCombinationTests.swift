@@ -13,8 +13,8 @@ final class PinnedLayoutCombinationTests: XCTestCase {
         let choice = LayoutWindowChoice(window: window, processLaunchDate: original.processLaunchDate)
         let display = originDisplay()
         let frames = LayoutStartingPoint.columns.makeRegion().leaves.map(\.frame)
-        var events: [IntelligentAnalysisLayoutOutcome] = []
-        dock.onAnalysisLayoutOutcome = {
+        var events: [UsageLayoutOutcome] = []
+        dock.onUsageLayoutOutcome = {
             XCTAssertTrue(dock.isApplyingLayout, "AX notifications must still be suppressed while the final baseline is recorded")
             events.append($0)
         }
@@ -36,7 +36,7 @@ final class PinnedLayoutCombinationTests: XCTestCase {
         let dock = PinnedWindowsController(settings: AppSettings(persistChanges: false))
         defer { dock.stop() }
         var count = 0
-        dock.onAnalysisLayoutOutcome = { _ in count += 1 }
+        dock.onUsageLayoutOutcome = { _ in count += 1 }
         _ = await dock.applyCombinationLayout([], topology: [originDisplay()])
         dock.showPreview(count: 0)
         _ = await dock.applyCombinationLayout([(originChoice(captureID: 11), originDisplay().layoutArea)], topology: [originDisplay()])
@@ -47,9 +47,9 @@ final class PinnedLayoutCombinationTests: XCTestCase {
     func testCombinationWithNoRecoverableWindowsStillReportsItsFailedParticipants() async {
         let dock = PinnedWindowsController(settings: AppSettings(persistChanges: false))
         defer { dock.stop() }
-        let app = AnalysisApplication(bundleIdentifier: "com.example.app", name: "Example")
-        var event: IntelligentAnalysisLayoutOutcome?
-        dock.onAnalysisLayoutOutcome = { event = $0 }
+        let app = UsageApplication(bundleIdentifier: "com.example.app", name: "Example")
+        var event: UsageLayoutOutcome?
+        dock.onUsageLayoutOutcome = { event = $0 }
         _ = await dock.applyCombinationLayout([], topology: [originDisplay()], unavailableApplications: [app])
         XCTAssertEqual(event?.status, .failure)
         XCTAssertEqual(event?.failedWindowCount, 1)

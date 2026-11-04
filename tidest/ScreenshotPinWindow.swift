@@ -236,6 +236,7 @@ final class ScreenshotPinWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        AppWindowLog.record("screenshot.pin-will-close", detail: "savePanel=\(savePanel != nil)", window: self)
         let dialog = savePanel
         savePanel = nil
         dialog?.cancel(nil)

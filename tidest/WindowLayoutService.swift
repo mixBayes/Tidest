@@ -250,18 +250,22 @@ final class WindowLayoutService {
     nonisolated static func performLayout(_ layout: QuickLayout, in area: CGRect,
         readFrame: () -> CGRect?, isSettable: (String) -> Bool?,
         setSize: (CGSize) -> AXError, setPosition: (CGPoint) -> AXError,
-        pause: () async -> Bool) async -> WindowLayoutResult {
+        pause: () async -> Bool,
+        diagnose: ((String, CGRect?, String) -> Void)? = nil) async -> WindowLayoutResult {
         guard !Task.isCancelled, valid(area),
               let initial = readFrame(), valid(initial),
               isSettable(kAXPositionAttribute) == true,
               let resizable = isSettable(kAXSizeAttribute) else { return .unavailable }
         let requested = layout.frame(in: area)
         var actual = initial
+        var result: WindowLayoutResult = .unavailable
+        diagnose?("layout.begin", initial, "resizable=\(resizable)")
+        defer { diagnose?("layout.end", actual, "result=\(result)") }
         if resizable {
             // A failed message is not evidence of a minimum window size.
             guard !Task.isCancelled, setSize(requested.size) == .success,
                   let resized = await settledFrame(readFrame: readFrame, pause: pause,
-                    matches: { sameSize($0.size, requested.size) }) else { return .unavailable }
+                    matches: { sameSize($0.size, requested.size) }, phase: "resize.initial", diagnose: diagnose) else { return .unavailable }
             actual = resized
         }
         // Leave room for the requested size when moving. Anchoring a size
@@ -271,9 +275,11 @@ final class WindowLayoutService {
             ? CGSize(width: max(actual.width, requested.width), height: max(actual.height, requested.height))
             : actual.size
         let destination = layout.anchoredFrame(size: placementSize, in: area).origin
+        diagnose?("move.destination", actual, "x=\(destination.x) y=\(destination.y)")
         guard !Task.isCancelled, setPosition(destination) == .success,
               let moved = await settledFrame(readFrame: readFrame, pause: pause,
-                matches: { abs($0.minX - destination.x) <= 2 && abs($0.minY - destination.y) <= 2 }) else { return .unavailable }
+                matches: { abs($0.minX - destination.x) <= 2 && abs($0.minY - destination.y) <= 2 },
+                phase: "move.initial", diagnose: diagnose) else { return .unavailable }
         actual = moved
         // The old position or display can limit an otherwise resizable
         // window. Apply the size again at its destination before deciding
@@ -281,32 +287,44 @@ final class WindowLayoutService {
         if resizable && !sameSize(actual.size, requested.size) {
             guard !Task.isCancelled, setSize(requested.size) == .success,
                   let resized = await settledFrame(readFrame: readFrame, pause: pause,
-                    matches: { sameSize($0.size, requested.size) }) else { return .unavailable }
+                    matches: { sameSize($0.size, requested.size) }, phase: "resize.afterMove", diagnose: diagnose) else { return .unavailable }
             actual = resized
         }
         let anchored = layout.anchoredFrame(size: actual.size, in: area)
         if !sameFrame(actual, anchored) {
+            diagnose?("move.correction", actual, "x=\(anchored.minX) y=\(anchored.minY)")
             guard !Task.isCancelled, setPosition(anchored.origin) == .success,
                   let corrected = await settledFrame(readFrame: readFrame, pause: pause,
-                    matches: { sameFrame($0, anchored) }) else { return .unavailable }
+                    matches: { sameFrame($0, anchored) }, phase: "move.corrected", diagnose: diagnose) else { return .unavailable }
             actual = corrected
         }
         // A size-limit tip is justified only after the window actually reaches
         // the requested edge. A successful AX message alone does not prove it
         // moved, and a fixed-size window may already have the requested size.
         guard sameFrame(actual, layout.anchoredFrame(size: actual.size, in: area)) else { return .unavailable }
-        return sameFrame(actual, requested) ? .exact : .constrained
+        result = sameFrame(actual, requested) ? .exact : .constrained
+        return result
     }
 
     private nonisolated static func settledFrame(readFrame: () -> CGRect?, pause: () async -> Bool,
-                                                  matches: (CGRect) -> Bool) async -> CGRect? {
+        matches: (CGRect) -> Bool, phase: String,
+        diagnose: ((String, CGRect?, String) -> Void)?) async -> CGRect? {
         var last: CGRect?
-        for _ in 0..<6 {
-            guard !Task.isCancelled, await pause(),
-                  let frame = readFrame(), valid(frame) else { return nil }
+        for poll in 1...6 {
+            guard !Task.isCancelled, await pause() else {
+                diagnose?("wait.cancelled", last, "phase=\(phase) poll=\(poll)")
+                return nil
+            }
+            guard let frame = readFrame(), valid(frame) else {
+                diagnose?("wait.unreadable", nil, "phase=\(phase) poll=\(poll)")
+                return nil
+            }
             last = frame
-            if matches(frame) { return frame }
+            let matched = matches(frame)
+            diagnose?("wait.poll", frame, "phase=\(phase) poll=\(poll) matched=\(matched)")
+            if matched { return frame }
         }
+        diagnose?("wait.exhausted", last, "phase=\(phase) matched=false")
         return last
     }
 

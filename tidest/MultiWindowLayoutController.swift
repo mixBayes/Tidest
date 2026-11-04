@@ -50,7 +50,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     let settings: AppSettings
     var onSaveCombination: ((LayoutCombinationSnapshot, Bool) async throws -> Void)?
     var onApplyLayout: ((LayoutCombinationSnapshot) async -> Void)?
-    var onAnalysisLayoutOutcome: ((IntelligentAnalysisLayoutOutcome) -> Void)?
+    var onUsageLayoutOutcome: ((UsageLayoutOutcome) -> Void)?
 
     private let service = MultiWindowLayoutService()
     private var panel: NSPanel?
@@ -68,7 +68,6 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
     private var refreshTimer: Timer?
     private var enterHeld = false
     private var previewMode = false
-    private var suggestedLayout = false
     private var dragSplit: UUID?
     private var previewFailure: LayoutWindowOutcome.Status?
     private let captureThumbnail: @MainActor (WindowItem) async -> NSImage?
@@ -158,7 +157,6 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             return
         }
         previewMode = preview
-        suggestedLayout = false
         #if DEBUG
         previewFailure = nil
         if preview {
@@ -201,6 +199,10 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             panel.delegate = self
             self.panel = panel
         }
+        panel?.alphaValue = 1
+        panel?.isOpaque = false
+        panel?.backgroundColor = .clear
+        panel?.ignoresMouseEvents = false
         panel?.title = settings.text("组合布局")
         let content = NSHostingView(rootView: MultiWindowLayoutView(controller: self, settings: settings, templates: templates))
         // Keep screen entry/exit tracking independent of SwiftUI's animated cells.
@@ -214,18 +216,6 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
         updatePointer()
         if preview { loadPreviewWindows() }
         else { reloadWindows(); DailyActivityReporter.shared.recordActivity() }
-    }
-
-    /// A suggestion opens the existing editor. It never guesses which document
-    /// belongs in a cell and never replaces a layout the user is already editing.
-    @discardableResult
-    func presentSuggestedLayout(_ root: LayoutRegion, preview: Bool = false) -> Bool {
-        guard !isPresented, !isBusy, root.isValid, root.leafIDs.count > 1 else { return false }
-        present(preview: preview)
-        guard isPresented else { return false }
-        draft = MultiWindowLayoutDraft(root: root)
-        suggestedLayout = true
-        return true
     }
 
     func dismiss() {
@@ -484,9 +474,8 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
         }
         let requested = placements.map { ($0.choice, $0.frame) }
         let expectedTopology = topology
-        let analysisSource: IntelligentAnalysisLayoutOutcome.Source = suggestedLayout ? .suggestion : .tidest
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // Capture the visible cards before hiding the editor. These frames use
+        // Capture the visible cards before covering the real windows. These frames use
         // SwiftUI's top-left panel origin; overlays use AppKit screen coordinates.
         let highlights = placements.compactMap { placement -> (id: UUID, destination: CGRect, highlight: LayoutPlacementHighlight)? in
             guard let panel, let card = windowCardFrames[placement.regionID] else { return nil }
@@ -498,9 +487,16 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             return (placement.choice.id, destination, highlight)
         }
         placementHighlights = highlights.map(\.highlight)
+        let diagnostic = previewMode ? nil : LayoutDiagnosticLog()
         isApplying = true
         choosingWindow = false
-        panel?.orderOut(nil)
+        // Size and position are separate AX messages. Keep an opaque editor
+        // above the real windows until the whole batch, including focus, is ready.
+        panel?.isOpaque = true
+        panel?.backgroundColor = .windowBackgroundColor
+        panel?.ignoresMouseEvents = false
+        panel?.displayIfNeeded()
+        diagnostic?.record("cover.ready", actual: panel?.frame, detail: "coordinates=AppKit")
         // Each task starts immediately, so all regions expand together while
         // the service independently arranges the real windows.
         let flights = highlights.map { placement in
@@ -535,10 +531,10 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                     originals: previewOutcomes.filter { $0.status.isSuccess }.map {
                         LayoutWindowRestore(choice: $0.choice, frame: $0.choice.window.frame)
                     })
-            } else { result = await service.apply(requested, topology: expectedTopology) }
+            } else { result = await service.apply(requested, topology: expectedTopology, diagnostic: diagnostic) }
             if !previewMode {
-                onAnalysisLayoutOutcome?(.combination(result.outcomes, action: .combination,
-                    source: analysisSource, displays: expectedTopology, layoutFrames: draft.root.leaves.map(\.frame)))
+                onUsageLayoutOutcome?(.combination(result.outcomes, action: .combination,
+                    source: .tidest, displays: expectedTopology, layoutFrames: draft.root.leaves.map(\.frame)))
             }
             if undoHistory.recordApplication(result.originals, hasSuccessfulResults: result.outcomes.contains { $0.status.isSuccess }) {
                 undoTopology = expectedTopology
@@ -546,6 +542,8 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             undoAvailable = !undoHistory.originals.isEmpty
             outcomes = result.outcomes
             guard !Task.isCancelled, !displayInvalidated else { return }
+            // Finish every flight and size correction behind the cover. Fading
+            // any one region here would reveal other windows midway through AX.
             let landings = zip(highlights, flights).map { placement, flight in
                 Task {
                     await flight.value
@@ -554,19 +552,24 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                           outcome.status.isSuccess else { placement.highlight.hide(); return }
                     if let actual = outcome.actual {
                         let landed = QuickLayoutGeometry.appKitRect(from: actual, primaryScreenTop: target.primaryTop)
-                        if landed != placement.destination {
+                        if abs(landed.minX - placement.destination.minX) > 2 ||
+                            abs(landed.minY - placement.destination.minY) > 2 ||
+                            abs(landed.width - placement.destination.width) > 2 ||
+                            abs(landed.height - placement.destination.height) > 2 {
                             await placement.highlight.move(to: landed, duration: reduceMotion ? 0 : 0.12)
                         }
                     }
                     guard !self.displayInvalidated else { placement.highlight.hide(); return }
-                    await placement.highlight.fadeOut()
-                    placement.highlight.hide()
                 }
             }
             if !previewMode, outcomes.contains(where: { $0.status.isSuccess }) {
                 await service.reveal(outcomes, topology: expectedTopology)
             }
             for landing in landings { await landing.value }
+            guard !Task.isCancelled, !displayInvalidated else { return }
+            diagnostic?.record("cover.reveal-begin")
+            await LayoutPlacementHighlight.fadeOutTogether(placementHighlights, cover: panel)
+            diagnostic?.record("cover.reveal-end")
             if !Task.isCancelled, !displayInvalidated, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
                 await onApplyLayout?(LayoutCombinationSnapshot(root: draft.root,
                     windows: Dictionary(uniqueKeysWithValues: placements.map { ($0.regionID, $0.choice.window) }),
@@ -588,7 +591,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                 outcomes = requests.map { LayoutWindowOutcome(choice: $0.0, requested: $0.1, actual: $0.1, status: .restored) }
             } else { outcomes = await service.apply(requests, topology: expectedTopology, restoring: true).outcomes }
             if !previewMode {
-                onAnalysisLayoutOutcome?(.combination(outcomes, action: .undo,
+                onUsageLayoutOutcome?(.combination(outcomes, action: .undo,
                     source: .tidest, displays: expectedTopology))
             }
             undoHistory.recordRestoration(successfulIDs: Set(outcomes.filter { $0.status.isSuccess }.map(\.id)))

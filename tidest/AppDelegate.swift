@@ -50,13 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var updateObservation: AnyCancellable?
     private var usageWindow: NSWindow?
     private var statisticsWindow: NSWindow?
-    private var analysisWindow: NSWindow?
-    private let analysisStore: IntelligentAnalysisStore
-    private let analysisReports: AnalysisReportCoordinator
-    private var analysisCollector: IntelligentAnalysisCollector?
-    private var analysisObservation: AnyCancellable?
-    private var analysisDailyTimer: Timer?
-    private var pendingAnalysisSuggestion: AnalysisSuggestion?
+    private let globalUsageStore: GlobalUsageStore
+    private var globalUsageCollector: GlobalUsageCollector?
+    private var globalUsageObservation: AnyCancellable?
+    private var globalUsageTimer: Timer?
     private var statusItem: NSStatusItem?
     private var currentGuide: PermissionGuide?
     private var guideOpenedManually = false
@@ -65,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var permissionTimer: Timer?
     private var languageObservation: AnyCancellable?
     private var activityEventMonitor: Any?
+    private var diagnosticObservers: [NSObjectProtocol] = []
     private var permissions: PermissionStore
     private var lastAccessibilityGranted = false
     private var lastScreenCaptureGranted: Bool?
@@ -74,29 +72,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     init(permissions: PermissionStore, updateChecker: UpdateChecker? = nil,
-         analysisStore: IntelligentAnalysisStore? = nil,
-         analysisReports: AnalysisReportCoordinator? = nil) {
+         globalUsageStore: GlobalUsageStore? = nil) {
         self.permissions = permissions
         self.providedUpdateChecker = updateChecker
-        let store = analysisStore ?? .shared
-        self.analysisStore = store
-        self.analysisReports = analysisReports ?? (analysisStore == nil ? .shared
-            : AnalysisReportCoordinator(store: store, persistChanges: false, networkAllowed: false))
+        self.globalUsageStore = globalUsageStore ?? .shared
         super.init()
-        self.analysisReports.savedLayoutsProvider = { [weak self] in
-            self?.multiLayout.templates.templates.map(\.root) ?? []
-        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installDiagnosticObservers()
+        AppWindowLog.record("app.launch", detail: "diagnostics=\(AppWindowLog.version) preview=\(isPreview)")
         installStatusItem()
         languageObservation = settings.$language.receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self else { return }
             settingsWindow?.title = settings.text("设置")
             aboutWindow?.title = settings.text("关于 Tidest")
             usageWindow?.title = settings.text("使用说明")
-            statisticsWindow?.title = settings.text("使用统计")
-            analysisWindow?.title = settings.text("智能分析")
+            statisticsWindow?.title = settings.text("操作统计")
             updateReminder.hide()
             refreshUpdateIndicators()
         }
@@ -123,19 +115,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if arguments.contains("--ui-preview-statistics") {
+            if arguments.contains("--ui-preview-global-usage-sample") { seedGlobalUsagePreview() }
             showStatistics()
-            return
-        }
-        if arguments.contains("--ui-preview-analysis") {
-            if arguments.contains("--ui-preview-analysis-sample") { seedAnalysisPreview() }
-            showIntelligentAnalysis()
             return
         }
         if arguments.contains("--ui-preview-settings") {
             permissions = PermissionStore(preview: true,
                                           accessibility: arguments.contains("--ui-preview-granted-accessibility"),
                                           screenCapture: arguments.contains("--ui-preview-granted-screen"))
-            showSettings()
+            presentSettings(source: "preview-launch")
             return
         }
         if arguments.contains("--ui-preview-screenshot") {
@@ -174,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         #endif
-        startIntelligentAnalysis()
+        startGlobalUsageStatistics()
         updateChecker.start()
         // Local input belongs to Tidest's own windows and menus. Record only
         // that an interaction happened; never retain keys or pointer positions.
@@ -221,7 +209,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let guide = permissions.startupGuide {
             if currentGuide != guide || guideWindow?.isVisible != true { presentGuide(guide, manuallyOpened: false) }
         }
-        else if hasShortcutMessage { showSettings() }
+        else if hasShortcutMessage { presentSettings(source: "startup-shortcut-error") }
+    }
+
+    private func installDiagnosticObservers() {
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.willCloseNotification] {
+            diagnosticObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, let window = notification.object as? NSWindow else { return }
+                    let role = self.diagnosticWindowRole(window)
+                    AppWindowLog.record("window.\(name.rawValue)", detail: "role=\(role)", window: window)
+                    if name == NSWindow.willCloseNotification {
+                        let number = window.windowNumber
+                        // Observe the next turn without changing how or when
+                        // the window closes. This catches windows revealed by it.
+                        DispatchQueue.main.async { [weak window] in
+                            AppWindowLog.record("window.after-close", detail: "role=\(role) closedNumber=\(number)", window: window)
+                        }
+                    }
+                }
+            })
+        }
+        for name in [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification] {
+            diagnosticObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self, let menu = notification.object as? NSMenu, menu === self.statusItem?.menu,
+                          let item = notification.userInfo?["MenuItem"] as? NSMenuItem else { return }
+                    let action = item.action.map(NSStringFromSelector) ?? "none"
+                    AppWindowLog.record("menu.\(name.rawValue)", detail: "action=\(action) index=\(menu.index(of: item)) enabled=\(item.isEnabled)")
+                }
+            })
+        }
+    }
+
+    private func diagnosticWindowRole(_ window: NSWindow) -> String {
+        if window === settingsWindow { return "settings" }
+        if window === aboutWindow { return "about" }
+        if window === usageWindow { return "usage" }
+        if window === statisticsWindow { return "statistics" }
+        if window === guideWindow { return "permission-guide" }
+        if window is ScreenshotPinWindow { return "screenshot-pin" }
+        if window.accessibilityIdentifier() == "screenshotOverlay" { return "screenshot-overlay" }
+        return "other"
     }
 
     private func installStatusItem() {
@@ -237,12 +270,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        AppWindowLog.record("menu.will-open", detail: "attached=\(menu === statusItem?.menu) items=\(menu.numberOfItems)")
         updateReminder.hide()
         DailyActivityReporter.shared.recordActivity()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        AppWindowLog.record("menu.needs-update", detail: "attached=\(menu === statusItem?.menu)")
         populateStatusMenu(menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        AppWindowLog.record("menu.did-close", detail: "attached=\(menu === statusItem?.menu)")
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let action = item?.action.map(NSStringFromSelector) ?? "none"
+        AppWindowLog.record("menu.highlight", detail: "action=\(action) enabled=\(item?.isEnabled == true)")
     }
 
     func makeStatusMenu() -> NSMenu {
@@ -279,8 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.items.last?.setAccessibilityIdentifier("screenshotMenuItem")
         addAction(settings.text("使用说明"), #selector(showUsageGuide))
         addAction(settings.text("操作统计"), #selector(showStatistics))
-        addAction(settings.text("智能分析"), #selector(showIntelligentAnalysis))
-        menu.items.last?.setAccessibilityIdentifier("intelligentAnalysisMenuItem")
+        menu.items.last?.setAccessibilityIdentifier("usageStatisticsMenuItem")
         menu.addItem(.separator())
         let aboutTitle = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
             .map { settings.text("关于 Tidest %@", $0) } ?? settings.text("关于 Tidest")
@@ -327,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func showUsageGuide() {
+        AppWindowLog.record("panel.request", detail: "role=usage", window: usageWindow)
         screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
@@ -347,9 +391,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         usageWindow?.title = settings.text("使用说明")
         NSApp.activate()
         usageWindow?.makeKeyAndOrderFront(nil)
+        AppWindowLog.record("panel.ordered-front", detail: "role=usage", window: usageWindow)
     }
 
     @objc func showStatistics() {
+        AppWindowLog.record("panel.request", detail: "role=statistics", window: statisticsWindow)
+        globalUsageCollector?.checkpoint()
+        globalUsageStore.pruneHistory()
         screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
@@ -357,188 +405,126 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         pinnedWindows.cancelInteraction()
         if statisticsWindow == nil {
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: UsageStatisticsView.windowSize),
-                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.delegate = self
-            let content = NSHostingView(rootView: UsageStatisticsView(settings: settings, statistics: .shared))
+            let content = NSHostingView(rootView: UsageStatisticsView(settings: settings, statistics: .shared, globalUsage: globalUsageStore))
             window.contentView = content
-            window.setContentSize(content.fittingSize)
+            window.minSize = CGSize(width: 660, height: 520)
             window.center()
             statisticsWindow = window
         }
-        statisticsWindow?.title = settings.text("使用统计")
+        statisticsWindow?.title = settings.text("操作统计")
         NSApp.activate()
         statisticsWindow?.makeKeyAndOrderFront(nil)
+        AppWindowLog.record("panel.ordered-front", detail: "role=statistics", window: statisticsWindow)
     }
 
-    @objc func showIntelligentAnalysis() {
-        analysisStore.pruneHistory()
-        screenshot.dismiss()
-        switcher.dismiss()
-        quickLayout.dismiss()
-        if !multiLayout.isBusy {
-            multiLayout.dismiss()
-            pendingAnalysisSuggestion = nil
-        }
-        pinnedWindows.cancelInteraction()
-        // Reading the analysis is independent of window-control permission.
-        if analysisWindow == nil {
-            let window = NSWindow(contentRect: CGRect(origin: .zero, size: IntelligentAnalysisView.windowSize),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                                  backing: .buffered, defer: false)
-            window.titlebarAppearsTransparent = true
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.contentView = NSHostingView(rootView: IntelligentAnalysisView(settings: settings,
-                store: analysisStore, reports: analysisReports,
-                onPreviewSuggestion: { [weak self] suggestion in self?.previewAnalysisSuggestion(suggestion) ?? false }))
-            window.minSize = CGSize(width: 660, height: 520)
-            window.center()
-            analysisWindow = window
-        }
-        analysisWindow?.title = settings.text("智能分析")
-        NSApp.activate()
-        analysisWindow?.makeKeyAndOrderFront(nil)
-    }
-
-    private func previewAnalysisSuggestion(_ suggestion: AnalysisSuggestion) -> Bool {
-        guard !multiLayout.isPresented, !multiLayout.isBusy else { return false }
-        if !isPreview {
-            permissions.refresh()
-            if !permissions.accessibilityGranted {
-                showGuide()
-                return true // The action was handled by the existing permission guide.
-            }
-        }
-        // The existing editor still lets users choose exact live windows;
-        // application-level observations cannot identify their documents.
-        let region: LayoutRegion
-        switch suggestion.kind {
-        case .sideBySide:
-            region = .split(UUID(), .columns, 0.5, .leaf(UUID()), .leaf(UUID()))
-        case .saveLayout:
-            guard let saved = IntelligentAnalysisLayout.region(for: suggestion.normalizedFrames) else { return false }
-            region = saved
-        }
-        guard multiLayout.presentSuggestedLayout(region, preview: isPreview) else { return false }
-        pendingAnalysisSuggestion = suggestion
-        analysisWindow?.orderOut(nil)
-        return true
-    }
-
-    private func startIntelligentAnalysis() {
-        guard !isPreview, analysisCollector == nil,
+    private func startGlobalUsageStatistics() {
+        guard !isPreview, globalUsageCollector == nil,
               NSClassFromString("XCTestCase") == nil,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        let collector = IntelligentAnalysisCollector()
+        let collector = GlobalUsageCollector()
         collector.shouldObserveWindowChanges = { [weak self] in
             guard let self else { return false }
             return !quickLayout.isApplying && !multiLayout.isBusy && !pinnedWindows.isApplyingLayout
         }
         collector.onInterval = { [weak self] application, state, start, end in
-            self?.analysisStore.recordForegroundInterval(application: application, state: state, from: start, to: end)
+            self?.globalUsageStore.recordForegroundInterval(application: application, state: state, from: start, to: end)
         }
         collector.onTransition = { [weak self] from, to, date in
-            self?.analysisStore.recordTransition(from: from, to: to, at: date)
+            self?.globalUsageStore.recordTransition(from: from, to: to, at: date)
         }
         collector.onOpenSnapshot = { [weak self] snapshot, start, date in
-            self?.analysisStore.recordOpenSnapshot(snapshot, from: start, at: date)
+            self?.globalUsageStore.recordOpenSnapshot(snapshot, from: start, at: date)
         }
         collector.onWindowChange = { [weak self] application, date in
             guard let self,
                   !quickLayout.isApplying, !multiLayout.isBusy, !pinnedWindows.isApplyingLayout else { return }
-            analysisStore.recordObservedWindowChange(for: application, at: date)
+            globalUsageStore.recordObservedWindowChange(for: application, at: date)
         }
-        collector.onWindowObservationReset = { [weak self] in self?.analysisStore.resetWindowObservation() }
         collector.onWindowAvailabilityChange = { [weak self] available in
-            self?.analysisStore.windowStatisticsAvailable = available
+            self?.globalUsageStore.windowStatisticsAvailable = available
         }
-        analysisCollector = collector
-        quickLayout.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
-        multiLayout.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
-        pinnedWindows.onAnalysisLayoutOutcome = { [weak self] in self?.recordAnalysisLayoutOutcome($0) }
-        analysisObservation = analysisStore.$privacyRevision.dropFirst().sink { [weak self] _ in
+        globalUsageCollector = collector
+        quickLayout.onUsageLayoutOutcome = { [weak self] in self?.recordUsageLayoutOutcome($0) }
+        multiLayout.onUsageLayoutOutcome = { [weak self] in self?.recordUsageLayoutOutcome($0) }
+        pinnedWindows.onUsageLayoutOutcome = { [weak self] in self?.recordUsageLayoutOutcome($0) }
+        globalUsageObservation = globalUsageStore.$privacyRevision.dropFirst().sink { [weak self] _ in
             guard let self else { return }
             // In particular, deletion must discard the pre-deletion checkpoint
             // before configure can close the previous sampling interval.
             collector.resetObservationBaseline()
-            collector.configure(enabled: analysisStore.enabled, paused: analysisStore.paused,
-                                excludedBundleIDs: analysisStore.excludedBundleIDs)
-            pendingAnalysisSuggestion = nil
+            collector.configure(enabled: globalUsageStore.enabled, paused: globalUsageStore.paused,
+                                excludedBundleIDs: globalUsageStore.excludedBundleIDs)
         }
-        collector.configure(enabled: analysisStore.enabled, paused: analysisStore.paused,
-                            excludedBundleIDs: analysisStore.excludedBundleIDs)
-        analysisReports.checkForDailyReview(now: Date())
+        collector.configure(enabled: globalUsageStore.enabled, paused: globalUsageStore.paused,
+                            excludedBundleIDs: globalUsageStore.excludedBundleIDs)
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                // Close the current sampling interval before taking a daily
-                // snapshot, including its portion before midnight.
-                self?.analysisCollector?.checkpoint()
-                self?.analysisReports.checkForDailyReview(now: Date())
+                // Close the sampling interval at least once a minute, including
+                // its portion before midnight.
+                self?.globalUsageCollector?.checkpoint()
             }
         }
-        analysisDailyTimer = timer
+        globalUsageTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func recordAnalysisLayoutOutcome(_ outcome: IntelligentAnalysisLayoutOutcome) {
-        analysisCollector?.refreshWindowBaseline()
+    private func recordUsageLayoutOutcome(_ outcome: UsageLayoutOutcome) {
+        globalUsageCollector?.refreshWindowBaseline()
         // Excluding any member excludes the whole operation so its total cannot
         // reveal activity in an application the user opted out of recording.
-        guard !outcome.windows.contains(where: { analysisStore.excludedBundleIDs.contains($0.bundleIdentifier) }) else { return }
-        let windows = outcome.windows.compactMap { window -> AnalysisWindowGeometry? in
+        guard !outcome.windows.contains(where: { globalUsageStore.excludedBundleIDs.contains($0.bundleIdentifier) }) else { return }
+        let windows = outcome.windows.compactMap { window -> UsageWindowGeometry? in
             guard window.status.isAdjusted, let frame = window.normalizedFrame,
                   let group = window.displayGroup else { return nil }
-            return AnalysisWindowGeometry(application: AnalysisApplication(bundleIdentifier: window.bundleIdentifier,
+            return UsageWindowGeometry(application: UsageApplication(bundleIdentifier: window.bundleIdentifier,
                 name: window.name), x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
                 displayGroup: group, isFocused: false)
         }
-        analysisStore.recordLayoutOutcome(AnalysisLayoutOutcome(action: outcome.action.rawValue,
+        globalUsageStore.recordLayoutOutcome(UsageLayoutMeasurement(action: outcome.action.rawValue,
             source: outcome.source.rawValue, status: outcome.status.rawValue,
             successfulWindowCount: outcome.successfulWindowCount, failedWindowCount: outcome.failedWindowCount,
             windows: windows, participants: outcome.windows.map {
-                AnalysisApplication(bundleIdentifier: $0.bundleIdentifier, name: $0.name)
+                UsageApplication(bundleIdentifier: $0.bundleIdentifier, name: $0.name)
             }, layoutFrames: outcome.layoutFrames))
-        if outcome.source == .suggestion, outcome.action == .combination,
-           outcome.successfulWindowCount > 0, let suggestion = pendingAnalysisSuggestion {
-            analysisReports.recordFeedback(.accepted, for: suggestion)
-            pendingAnalysisSuggestion = nil
-        }
     }
 
     #if DEBUG
-    private func seedAnalysisPreview() {
-        analysisStore.enabled = true
+    private func seedGlobalUsagePreview() {
+        globalUsageStore.enabled = true
         let now = Date()
-        let editor = AnalysisApplication(bundleIdentifier: "com.example.editor", name: "Editor")
-        let browser = AnalysisApplication(bundleIdentifier: "com.example.browser", name: "Browser")
+        let editor = UsageApplication(bundleIdentifier: "com.example.editor", name: "Editor")
+        let browser = UsageApplication(bundleIdentifier: "com.example.browser", name: "Browser")
         for minutesAgo in [45.0, 15.0, 0.0] {
-            analysisStore.recordOpenSnapshot(AnalysisOpenSnapshot(applications: [editor, browser],
+            globalUsageStore.recordOpenSnapshot(UsageOpenSnapshot(applications: [editor, browser],
                 windows: [editor.bundleIdentifier: ["preview-editor"], browser.bundleIdentifier: ["preview-browser-1", "preview-browser-2"]]),
                 at: now.addingTimeInterval(-minutesAgo * 60))
         }
-        analysisStore.recordForegroundInterval(application: editor, from: now.addingTimeInterval(-3600), to: now.addingTimeInterval(-1800))
-        analysisStore.recordForegroundInterval(application: browser, state: .idle, from: now.addingTimeInterval(-1800), to: now.addingTimeInterval(-900))
+        globalUsageStore.recordForegroundInterval(application: editor, from: now.addingTimeInterval(-3600), to: now.addingTimeInterval(-1800))
+        globalUsageStore.recordForegroundInterval(application: browser, state: .idle, from: now.addingTimeInterval(-1800), to: now.addingTimeInterval(-900))
         for index in 0..<12 {
-            analysisStore.recordTransition(from: index.isMultiple(of: 2) ? editor : browser,
+            globalUsageStore.recordTransition(from: index.isMultiple(of: 2) ? editor : browser,
                 to: index.isMultiple(of: 2) ? browser : editor, at: now.addingTimeInterval(Double(index - 12) * 30))
         }
         let windows = [
-            AnalysisWindowGeometry(application: editor, x: 0, y: 0, width: 0.58, height: 1, displayGroup: 0, isFocused: false),
-            AnalysisWindowGeometry(application: browser, x: 0.58, y: 0, width: 0.42, height: 1, displayGroup: 0, isFocused: false)
+            UsageWindowGeometry(application: editor, x: 0, y: 0, width: 0.58, height: 1, displayGroup: 0, isFocused: false),
+            UsageWindowGeometry(application: browser, x: 0.58, y: 0, width: 0.42, height: 1, displayGroup: 0, isFocused: false)
         ]
         for _ in 0..<3 {
-            analysisStore.recordLayoutOutcome(AnalysisLayoutOutcome(action: "combination", source: "tidest",
+            globalUsageStore.recordLayoutOutcome(UsageLayoutMeasurement(action: "combination", source: "tidest",
                 status: "success", successfulWindowCount: 2, failedWindowCount: 0, windows: windows,
                 participants: [editor, browser]), at: now)
         }
-        analysisStore.windowStatisticsAvailable = true
-        analysisStore.recordObservedWindowChange(for: editor, at: now)
+        globalUsageStore.windowStatisticsAvailable = true
+        globalUsageStore.recordObservedWindowChange(for: editor, at: now)
     }
     #endif
 
     private func presentGuide(_ guide: PermissionGuide, manuallyOpened: Bool) {
+        AppWindowLog.record("panel.request", detail: "role=permission-guide guide=\(guide) manual=\(manuallyOpened)", window: guideWindow)
         switcher.dismiss()
         quickLayout.dismiss()
         multiLayout.dismiss()
@@ -574,6 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             onFinish: { [weak self] in self?.finishGuide() },
             onQuit: { [weak self] in self?.quitGuide() }))
         bringGuideToFront()
+        AppWindowLog.record("panel.ordered-front", detail: "role=permission-guide", window: guideWindow)
         startPermissionPolling()
     }
 
@@ -590,7 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guideWindow?.close()
         guard !isPreview else { return }
         startShortcuts()
-        if hasShortcutMessage { showSettings() }
+        if hasShortcutMessage { presentSettings(source: "permission-guide-finished-shortcut-error") }
     }
 
     private func quitGuide() {
@@ -599,6 +586,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func showSettings() {
+        presentSettings(source: "settings-command")
+    }
+
+    private func presentSettings(source: String) {
+        AppWindowLog.record("settings.request", detail: "source=\(source)", window: settingsWindow)
+        AppWindowLog.record("settings.call-stack", detail: Thread.callStackSymbols.prefix(12).joined(separator: " <- "))
         screenshot.dismiss()
         switcher.dismiss()
         quickLayout.dismiss()
@@ -619,17 +612,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 onMultiLayoutShortcutChange: { [weak self] value in self?.changeMultiLayoutShortcut(value) },
                 onPinShortcutChange: { [weak self] value in self?.changePinShortcut(value) },
                 onScreenshotShortcutChange: { [weak self] value in self?.changeScreenshotShortcut(value) },
-                onPinEnabledChange: { [weak self] enabled in self?.setPinningEnabled(enabled) },
-                analysisStore: analysisStore, analysisReports: analysisReports))
+                onPinEnabledChange: { [weak self] enabled in self?.setPinningEnabled(enabled) }))
             window.center()
             settingsWindow = window
         }
         settingsWindow?.title = settings.text("设置")
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+        AppWindowLog.record("panel.ordered-front", detail: "role=settings source=\(source)", window: settingsWindow)
     }
 
     @objc func showAbout() {
+        AppWindowLog.record("panel.request", detail: "role=about", window: aboutWindow)
         screenshot.dismiss()
         updateReminder.hide()
         switcher.dismiss()
@@ -655,6 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         aboutWindow?.title = settings.text("关于 Tidest")
         NSApp.activate()
         aboutWindow?.makeKeyAndOrderFront(nil)
+        AppWindowLog.record("panel.ordered-front", detail: "role=about", window: aboutWindow)
     }
 
     private func showUpdatePrompt(_ checker: UpdateChecker) {
@@ -710,6 +705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func showScreenshot() {
+        AppWindowLog.record("screenshot.request", detail: "recording=\(isRecordingShortcut) presented=\(screenshot.isPresented) permissionAlert=\(isShowingScreenshotPermission) layoutBusy=\(multiLayout.isBusy)")
         guard !isRecordingShortcut, !screenshot.isPresented, !isShowingScreenshotPermission, !multiLayout.isBusy else { return }
         permissions.refresh()
         guard permissions.screenCaptureGranted else {
@@ -937,7 +933,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 multiLayout.stop()
                 pinnedWindows.stop()
             }
-            if !screenshot.isPresented, !isShowingScreenshotPermission, settingsWindow?.isVisible != true, aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true, analysisWindow?.isVisible != true,
+            if !screenshot.isPresented, !isShowingScreenshotPermission, settingsWindow?.isVisible != true, aboutWindow?.isVisible != true, usageWindow?.isVisible != true, statisticsWindow?.isVisible != true,
                accessibilityChanged || guideWindow?.isVisible == true,
                currentGuide != .accessibility || guideWindow?.isVisible != true {
                 presentGuide(.accessibility, manuallyOpened: guideOpenedManually)
@@ -955,7 +951,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 presentGuide(.granted, manuallyOpened: guideOpenedManually)
             }
         }
-        if accessibilityChanged && currentGuide == nil && hasShortcutMessage { showSettings() }
+        if accessibilityChanged && currentGuide == nil && hasShortcutMessage { presentSettings(source: "permission-change-shortcut-error") }
     }
 
     private static var isPreviewMode: Bool {
@@ -1023,16 +1019,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             (status == eventHotKeyExistsErr ? "这个快捷键已被占用，请在设置中换一个。" : "暂时无法启用快捷键，请在设置中重新选择。")
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { refreshPermissions() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        AppWindowLog.record("app.did-become-active")
+        refreshPermissions()
+    }
+    func applicationDidResignActive(_ notification: Notification) {
+        AppWindowLog.record("app.did-resign-active")
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        AppWindowLog.record("app.reopen", detail: "reportedVisibleWindows=\(flag)")
         DailyActivityReporter.shared.recordActivity()
         // A reopen can arrive while a menu panel or floating screenshot is
         // already visible. Do not put Settings behind that window.
-        guard !flag else { return false }
+        guard !flag else {
+            AppWindowLog.record("app.reopen-handled", detail: "reason=visible-windows")
+            return false
+        }
         refreshPermissions()
         if bringGuideToFront() { return false }
         if let guide = permissions.startupGuide { presentGuide(guide, manuallyOpened: false) }
-        else { showSettings() }
+        else { presentSettings(source: "application-reopen-no-visible-windows") }
         return false
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -1043,6 +1049,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow else { return }
+        AppWindowLog.record("panel.will-close", detail: "role=\(diagnosticWindowRole(closingWindow))", window: closingWindow)
         if closingWindow === aboutWindow {
             updateChecker.deferUpdate()
             closingWindow.contentView = nil
@@ -1056,10 +1063,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             closingWindow.contentView = nil
             statisticsWindow = nil
         }
-        if closingWindow === analysisWindow {
-            closingWindow.contentView = nil
-            analysisWindow = nil
-        }
         if closingWindow === settingsWindow {
             closingWindow.makeFirstResponder(nil)
             setShortcutRecording(false)
@@ -1072,14 +1075,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
-        analysisCollector?.checkpoint()
-        analysisCollector?.stop()
-        analysisCollector = nil
-        analysisObservation?.cancel()
-        analysisObservation = nil
-        analysisDailyTimer?.invalidate()
-        analysisDailyTimer = nil
-        analysisStore.flush()
+        AppWindowLog.record("app.will-terminate")
+        diagnosticObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        diagnosticObservers.removeAll()
+        globalUsageCollector?.checkpoint()
+        globalUsageCollector?.stop()
+        globalUsageCollector = nil
+        globalUsageObservation?.cancel()
+        globalUsageObservation = nil
+        globalUsageTimer?.invalidate()
+        globalUsageTimer = nil
+        globalUsageStore.flush()
         updateReminder.hide()
         updateObservation?.cancel()
         if let activityEventMonitor { NSEvent.removeMonitor(activityEventMonitor) }
