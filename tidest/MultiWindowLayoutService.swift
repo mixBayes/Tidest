@@ -44,6 +44,9 @@ nonisolated struct LayoutWindowOutcome: Identifiable, Sendable {
     enum Status: String, Sendable {
         case placed, restored, constrained, unavailable, notAttempted, displayChanged, permissionDenied
         var isSuccess: Bool { self == .placed || self == .restored }
+        /// A frame mismatch still represents an applied layout, so it remains
+        /// visible and undoable without being reported as an exact success.
+        var wasApplied: Bool { isSuccess || self == .constrained }
     }
     let choice: LayoutWindowChoice
     let requested: CGRect
@@ -192,7 +195,7 @@ final class MultiWindowLayoutService {
     }
 
     func reveal(_ outcomes: [LayoutWindowOutcome], topology: [LayoutDisplay]) async {
-        let choices = outcomes.filter { $0.status.isSuccess }.map(\.choice)
+        let choices = outcomes.filter { $0.status.wasApplied }.map(\.choice)
         // Raise each selected window once, in layout order. Only the last
         // successfully raised window receives focus; there is no app carousel.
         await Self.performReveal(choices, isAvailable: { choice in
@@ -301,26 +304,24 @@ final class MultiWindowLayoutService {
             if let frame = result.frame { preflight[choice.id] = frame }
             if let status = result.failure { failures[choice.id] = status }
         }
-        var outcomes: [LayoutWindowOutcome] = []
-        var originals: [LayoutWindowRestore] = []
+        var statuses = failures
+        var attempted: Set<UUID> = []
         for (choice, requested) in requests {
             let status: LayoutWindowOutcome.Status
-            var actual = preflight[choice.id]
             if let failure = failures[choice.id] { status = failure }
             else if Task.isCancelled { status = .notAttempted }
             else if LayoutDisplay.current() != topology { status = .displayChanged }
             else if !AXIsProcessTrusted() { status = .permissionDenied }
             else if !identityMatches(choice) { status = .unavailable }
             else {
-                let task = Task.detached(priority: .userInitiated) { () -> (LayoutWindowOutcome.Status, CGRect?, CGRect?) in
+                let task = Task.detached(priority: .userInitiated) { () -> (LayoutWindowOutcome.Status, Bool) in
                     // Check membership in the current desktop again after every suspension.
                     let inspection = Self.inspect(choice, requested: requested)
                     diagnostic.record("placement.begin", choice: choice, requested: requested, actual: inspection.frame,
                         detail: "failure=\(String(describing: inspection.failure))")
-                    if let failure = inspection.failure { return (failure, inspection.frame, nil) }
-                    guard let original = inspection.frame else { return (.unavailable, nil, nil) }
-                    let result = await Self.performPlacement(in: requested,
-                        readFrame: { Self.readFrame(choice, diagnostic: diagnostic) },
+                    if let failure = inspection.failure { return (failure, false) }
+                    guard inspection.frame != nil else { return (.unavailable, false) }
+                    let written = Self.writePlacement(in: requested,
                         isSettable: {
                             let result = Self.isSettable(choice.window.element, $0)
                             diagnostic.record("attribute.settable", choice: choice, detail: "attribute=\($0) result=\(String(describing: result))")
@@ -345,34 +346,66 @@ final class MultiWindowLayoutService {
                             let error = Self.setPosition($0, of: choice.window.element)
                             diagnostic.record("write.position.returned", choice: choice, detail: "ax=\(error.rawValue)")
                             return error
-                        },
-                        pause: {
-                            do { try await Task.sleep(for: .milliseconds(50)); return !Task.isCancelled }
-                            catch { return false }
-                        }, diagnose: { event, frame, detail in
-                            diagnostic.record(event, choice: choice, requested: requested, actual: frame, detail: detail)
                         })
-                    let actual = Self.readFrame(choice, diagnostic: diagnostic)
-                    diagnostic.record("placement.result", choice: choice, requested: requested, actual: actual,
-                        detail: "result=\(result)")
                     let status: LayoutWindowOutcome.Status
                     if !Self.physicalTopologyMatches(topology) { status = .displayChanged }
                     else if !AXIsProcessTrusted() { status = .permissionDenied }
                     else {
-                        switch result {
-                        case .exact, .constrained: status = restoring ? .restored : .placed
-                        case .unavailable: status = .unavailable
-                        }
+                        status = written ? (restoring ? .restored : .placed) : .unavailable
                     }
-                    return (status, actual, original)
+                    diagnostic.record("placement.written", choice: choice, requested: requested,
+                        detail: "completed=\(written)")
+                    return (status, true)
                 }
                 let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 status = result.0
-                actual = result.1
-                if result.2 != nil, let original = preflight[choice.id],
-                   result.1 == nil || !Self.sameFrame(result.1!, original) {
-                    originals.append(LayoutWindowRestore(choice: choice, frame: original))
+                if result.1 { attempted.insert(choice.id) }
+            }
+            statuses[choice.id] = status
+        }
+        diagnostic.record("batch.writes-end", detail: "attempted=\(attempted.count) cancelled=\(Task.isCancelled)")
+
+        // Observe all attempted windows only after the last window has been
+        // written. No intermediate polling, repeated resize or correction move.
+        let readable = Set(requests.compactMap { choice, _ -> UUID? in
+            attempted.contains(choice.id) && identityMatches(choice) ? choice.id : nil
+        })
+        let check = Task.detached(priority: .userInitiated) {
+            diagnostic.record("batch.check-begin")
+            var frames: [UUID: CGRect] = [:]
+            for (choice, requested) in requests where readable.contains(choice.id) {
+                guard !Task.isCancelled else { break }
+                let frame: CGRect?
+                if let number = choice.window.captureID, AXAccess.windowID(choice.window.element) == number {
+                    frame = Self.readFrame(choice, diagnostic: diagnostic)
+                } else { frame = nil }
+                if let frame { frames[choice.id] = frame }
+                diagnostic.record("placement.result", choice: choice, requested: requested, actual: frame,
+                    detail: "result=\(Self.placementResult(in: requested, actual: frame)) phase=batch.check")
+            }
+            diagnostic.record("batch.check-end", detail: "cancelled=\(Task.isCancelled)")
+            return frames
+        }
+        let frames = await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+        var outcomes: [LayoutWindowOutcome] = []
+        var originals: [LayoutWindowRestore] = []
+        for (choice, requested) in requests {
+            let actual = attempted.contains(choice.id) ? frames[choice.id] : preflight[choice.id]
+            var status = statuses[choice.id] ?? .notAttempted
+            if status.isSuccess {
+                if LayoutDisplay.current() != topology { status = .displayChanged }
+                else if !AXIsProcessTrusted() { status = .permissionDenied }
+                else {
+                    switch Self.placementResult(in: requested, actual: actual) {
+                    case .exact: status = restoring ? .restored : .placed
+                    case .constrained: status = .constrained
+                    case .unavailable: status = .unavailable
+                    }
                 }
+            }
+            if attempted.contains(choice.id), let original = preflight[choice.id],
+               actual == nil || !Self.sameFrame(actual!, original) {
+                originals.append(LayoutWindowRestore(choice: choice, frame: original))
             }
             #if DEBUG
             Self.diagnostics.notice("placement status=\(status.rawValue, privacy: .public) restoring=\(restoring) original=\(String(describing: preflight[choice.id]), privacy: .public) requested=\(String(describing: requested), privacy: .public) actual=\(String(describing: actual), privacy: .public)")
@@ -385,17 +418,25 @@ final class MultiWindowLayoutService {
         return LayoutBatchResult(outcomes: outcomes, originals: originals)
     }
 
-    // Skip windows that cannot resize. Resizable windows keep the closest
-    // placement their application allows, even when it has size limits.
-    nonisolated static func performPlacement(in requested: CGRect,
-        readFrame: () -> CGRect?, isSettable: (String) -> Bool?,
-        setSize: (CGSize) -> AXError, setPosition: (CGPoint) -> AXError,
-        pause: () async -> Bool,
-        diagnose: ((String, CGRect?, String) -> Void)? = nil) async -> WindowLayoutResult {
-        guard let resizable = isSettable(kAXSizeAttribute) else { return .unavailable }
-        guard resizable else { return .unavailable }
-        return await WindowLayoutService.performLayout(.full, in: requested, readFrame: readFrame,
-            isSettable: isSettable, setSize: setSize, setPosition: setPosition, pause: pause, diagnose: diagnose)
+    /// The return value describes the writes, not whether the window reached
+    /// the target. Geometry is checked once, after every window is written.
+    nonisolated static func writePlacement(in requested: CGRect,
+        isSettable: (String) -> Bool?,
+        setSize: (CGSize) -> AXError, setPosition: (CGPoint) -> AXError) -> Bool {
+        guard !Task.isCancelled, validFrame(requested),
+              isSettable(kAXPositionAttribute) == true, isSettable(kAXSizeAttribute) == true,
+              setPosition(requested.origin) == .success, !Task.isCancelled else { return false }
+        return setSize(requested.size) == .success
+    }
+
+    nonisolated static func placementResult(in requested: CGRect, actual: CGRect?) -> WindowLayoutResult {
+        guard validFrame(requested), let actual, validFrame(actual) else { return .unavailable }
+        return sameFrame(actual, requested) ? .exact : .constrained
+    }
+
+    private nonisolated static func validFrame(_ frame: CGRect) -> Bool {
+        frame.minX.isFinite && frame.minY.isFinite && frame.width.isFinite && frame.height.isFinite &&
+        frame.width > 1 && frame.height > 1
     }
 
     private func identityMatches(_ choice: LayoutWindowChoice) -> Bool {

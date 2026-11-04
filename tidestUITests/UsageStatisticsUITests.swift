@@ -28,6 +28,32 @@ final class UsageStatisticsUITests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchingTabsFitsEachPageAndPreservesTheWindowTopCenter() {
+        let app = launchStatistics(sample: true)
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        let actionsFrame = window.frame
+        XCTAssertEqual(actionsFrame.width, 480, accuracy: 1)
+        XCTAssertLessThan(actionsFrame.height, 450)
+        app.buttons["statisticsGlobalTab"].click()
+        expectation(for: NSPredicate { _, _ in abs(window.frame.width - 720) < 1 }, evaluatedWith: nil)
+        waitForExpectations(timeout: 3)
+        XCTAssertTrue(app.buttons["globalUsageSettingsButton"].exists)
+        XCTAssertEqual(window.frame.midX, actionsFrame.midX, accuracy: 1)
+        XCTAssertEqual(window.frame.minY, actionsFrame.minY, accuracy: 1)
+        saveScreenshot(app, name: "statistics-global-expanded")
+
+        app.buttons["statisticsActionsTab"].click()
+        expectation(for: NSPredicate { _, _ in abs(window.frame.width - 480) < 1 }, evaluatedWith: nil)
+        waitForExpectations(timeout: 3)
+        XCTAssertEqual(window.frame.height, actionsFrame.height, accuracy: 1)
+        XCTAssertEqual(window.frame.midX, actionsFrame.midX, accuracy: 1)
+        XCTAssertEqual(window.frame.minY, actionsFrame.minY, accuracy: 1)
+        XCTAssertTrue(window.frame.contains(app.buttons["statisticsExplanation"].frame))
+        saveScreenshot(app, name: "statistics-actions-compact")
+    }
+
+    @MainActor
     func testSampleCountsAndEverySupportedLanguageFitTheWindow() {
         for (language, title) in [("zh-Hans", "操作统计"), ("zh-Hant", "操作統計"),
                                   ("en", "Usage Statistics"), ("ja", "使用状況"), ("ko", "사용 통계")] {
@@ -60,7 +86,7 @@ final class UsageStatisticsUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.descendants(matching: .any)["usageStatisticsPanel"].waitForExistence(timeout: 5))
         let window = app.windows.firstMatch
-        XCTAssertTrue(app.radioButtons["Tidest 操作"].exists)
+        XCTAssertTrue(app.buttons["statisticsActionsTab"].exists)
         let explanation = app.buttons["statisticsExplanation"]
         XCTAssertTrue(explanation.exists)
         XCTAssertTrue(window.frame.contains(explanation.frame))

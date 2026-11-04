@@ -6,7 +6,7 @@ import OSLog
 /// success can still be followed by a size change during activation.
 /// Only window identities and geometry belong here, never window titles.
 nonisolated struct LayoutDiagnosticLog: Sendable {
-    static let version = "20261103.2"
+    static let version = "20261104.1"
     static let defaultDirectory = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Logs/Tidest/WindowLayouts", isDirectory: true)
     private static let queue = DispatchQueue(label: "com.mixbayes.tidest.layout-diagnostics", qos: .utility)

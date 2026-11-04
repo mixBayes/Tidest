@@ -1,41 +1,91 @@
+import AppKit
 import Charts
 import SwiftUI
 
 @MainActor
 struct UsageStatisticsView: View {
-    static let windowSize = CGSize(width: 720, height: 720)
+    static let windowSize = CGSize(width: 480, height: 400)
+    static let globalWindowSize = CGSize(width: 720, height: 720)
+    private static let headerHeight: CGFloat = 53
     @ObservedObject var settings: AppSettings
     @ObservedObject var statistics: UsageStatisticsStore
     @ObservedObject var globalUsage: GlobalUsageStore
+    var onPreferredSizeChange: (CGSize, Bool) -> Void = { _, _ in }
     @State private var showsGlobalUsage = ProcessInfo.processInfo.arguments.contains("--ui-preview-global-usage")
+    @State private var operationHeight: CGFloat?
+    @Namespace private var tabSelection
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var preferredSize: CGSize? {
+        if showsGlobalUsage { return Self.globalWindowSize }
+        return operationHeight.map { CGSize(width: Self.windowSize.width, height: $0 + Self.headerHeight) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker(settings.text("操作统计"), selection: $showsGlobalUsage) {
-                Text(settings.text("Tidest 操作")).tag(false)
-                Text(settings.text("全局使用")).tag(true)
+            HStack(spacing: 2) {
+                tab("Tidest 操作", global: false, identifier: "statisticsActionsTab")
+                tab("全局使用", global: true, identifier: "statisticsGlobalTab")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 300)
-            .padding(14)
+            .padding(3)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("statisticsTabs")
+            .onKeyPress(.leftArrow) { showsGlobalUsage = false; return .handled }
+            .onKeyPress(.rightArrow) { showsGlobalUsage = true; return .handled }
             Divider()
-            if showsGlobalUsage {
-                GlobalUsageStatisticsView(settings: settings, store: globalUsage)
-            } else {
-                ScrollView {
+            ZStack(alignment: .top) {
+                if showsGlobalUsage {
+                    GlobalUsageStatisticsView(settings: settings, store: globalUsage)
+                        .frame(minWidth: 660, idealWidth: Self.globalWindowSize.width,
+                               minHeight: 520 - Self.headerHeight,
+                               idealHeight: Self.globalWindowSize.height - Self.headerHeight)
+                        .transition(.opacity)
+                } else {
                     TidestOperationStatisticsView(settings: settings, statistics: statistics)
-                        .padding(.top, 14)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { operationHeight = $0 }
                         .frame(maxWidth: .infinity)
+                        .transition(.opacity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .clipped()
+            .animation(reducesMotion ? nil : .easeInOut(duration: 0.18), value: showsGlobalUsage)
         }
-        .frame(minWidth: 660, idealWidth: Self.windowSize.width,
-               minHeight: 520, idealHeight: Self.windowSize.height)
+        .frame(minWidth: Self.windowSize.width, idealWidth: showsGlobalUsage ? Self.globalWindowSize.width : Self.windowSize.width)
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, settings.locale)
+        .onChange(of: preferredSize, initial: true) { _, size in
+            if let size { onPreferredSizeChange(size, showsGlobalUsage) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("usageStatisticsPanel")
+    }
+
+    private func tab(_ title: String, global: Bool, identifier: String) -> some View {
+        let selected = showsGlobalUsage == global
+        return Button { showsGlobalUsage = global } label: {
+            Text(settings.text(title))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(selected ? .primary : .secondary)
+                .frame(width: 116, height: 26)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.10), radius: 1, y: 1)
+                            .matchedGeometryEffect(id: "selection", in: tabSelection)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier(identifier)
+        .animation(reducesMotion ? nil : .easeInOut(duration: 0.18), value: showsGlobalUsage)
     }
 }
 

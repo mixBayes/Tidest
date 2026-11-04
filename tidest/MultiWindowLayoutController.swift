@@ -515,7 +515,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                 previewFailure = nil
                 let previewOutcomes = requested.map { choice, frame in
                     let sizeLimited = choice.minimumSize.map { $0.width > frame.width + 2 || $0.height > frame.height + 2 } ?? false
-                    let status: LayoutWindowOutcome.Status
+                    var status: LayoutWindowOutcome.Status
                     if failure == .permissionDenied { status = .permissionDenied }
                     else if choice.id == failedID, let failure, failure != .constrained { status = failure }
                     else { status = .placed }
@@ -523,12 +523,13 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                     if status.isSuccess, sizeLimited || (choice.id == failedID && failure == .constrained) {
                         let minimum = choice.minimumSize ?? choice.window.frame.size
                         actual.size = CGSize(width: max(frame.width, minimum.width), height: max(frame.height, minimum.height))
+                        status = .constrained
                     }
                     return LayoutWindowOutcome(choice: choice, requested: frame,
                         actual: actual, status: status)
                 }
                 result = LayoutBatchResult(outcomes: previewOutcomes,
-                    originals: previewOutcomes.filter { $0.status.isSuccess }.map {
+                    originals: previewOutcomes.filter { $0.status.wasApplied }.map {
                         LayoutWindowRestore(choice: $0.choice, frame: $0.choice.window.frame)
                     })
             } else { result = await service.apply(requested, topology: expectedTopology, diagnostic: diagnostic) }
@@ -536,7 +537,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                 onUsageLayoutOutcome?(.combination(result.outcomes, action: .combination,
                     source: .tidest, displays: expectedTopology, layoutFrames: draft.root.leaves.map(\.frame)))
             }
-            if undoHistory.recordApplication(result.originals, hasSuccessfulResults: result.outcomes.contains { $0.status.isSuccess }) {
+            if undoHistory.recordApplication(result.originals, hasSuccessfulResults: result.outcomes.contains { $0.status.wasApplied }) {
                 undoTopology = expectedTopology
             }
             undoAvailable = !undoHistory.originals.isEmpty
@@ -549,7 +550,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                     await flight.value
                     guard !self.displayInvalidated,
                           let outcome = result.outcomes.first(where: { $0.id == placement.id }),
-                          outcome.status.isSuccess else { placement.highlight.hide(); return }
+                          outcome.status.wasApplied else { placement.highlight.hide(); return }
                     if let actual = outcome.actual {
                         let landed = QuickLayoutGeometry.appKitRect(from: actual, primaryScreenTop: target.primaryTop)
                         if abs(landed.minX - placement.destination.minX) > 2 ||
@@ -562,7 +563,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
                     guard !self.displayInvalidated else { placement.highlight.hide(); return }
                 }
             }
-            if !previewMode, outcomes.contains(where: { $0.status.isSuccess }) {
+            if !previewMode, outcomes.contains(where: { $0.status.wasApplied }) {
                 await service.reveal(outcomes, topology: expectedTopology)
             }
             for landing in landings { await landing.value }
@@ -570,7 +571,7 @@ final class MultiWindowLayoutController: NSObject, ObservableObject, NSWindowDel
             diagnostic?.record("cover.reveal-begin")
             await LayoutPlacementHighlight.fadeOutTogether(placementHighlights, cover: panel)
             diagnostic?.record("cover.reveal-end")
-            if !Task.isCancelled, !displayInvalidated, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
+            if !Task.isCancelled, !displayInvalidated, result.outcomes.allSatisfy({ $0.status.wasApplied }) {
                 await onApplyLayout?(LayoutCombinationSnapshot(root: draft.root,
                     windows: Dictionary(uniqueKeysWithValues: placements.map { ($0.regionID, $0.choice.window) }),
                     display: target))

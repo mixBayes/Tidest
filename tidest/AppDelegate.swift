@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Combine
+import QuartzCore
 import SwiftUI
 
 @MainActor
@@ -104,6 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                let language = AppLanguage(rawValue: String(rawLanguage.dropFirst("--ui-preview-language=".count))) {
                 settings.language = language
             }
+        }
+        if arguments.contains("--ui-preview-menu-background") {
+            permissions = PermissionStore(preview: true, accessibility: true, screenCapture: true)
+            return
         }
         if arguments.contains("--ui-preview-update-reminder") { return }
         if arguments.contains("--ui-preview-about") {
@@ -409,9 +414,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.delegate = self
-            let content = NSHostingView(rootView: UsageStatisticsView(settings: settings, statistics: .shared, globalUsage: globalUsageStore))
+            let content = NSHostingView(rootView: UsageStatisticsView(settings: settings, statistics: .shared, globalUsage: globalUsageStore,
+                onPreferredSizeChange: { [weak window] size, global in
+                    guard let window else { return }
+                    Self.resizeStatisticsWindow(window, to: size, showsGlobalUsage: global)
+                }))
+            let initialSize = content.fittingSize
+            // The page reports its natural size; AppKit animates the window.
+            // Intrinsic hosting constraints would resize it before that animation.
+            content.sizingOptions = []
             window.contentView = content
-            window.minSize = CGSize(width: 660, height: 520)
+            window.setContentSize(initialSize)
             window.center()
             statisticsWindow = window
         }
@@ -419,6 +432,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate()
         statisticsWindow?.makeKeyAndOrderFront(nil)
         AppWindowLog.record("panel.ordered-front", detail: "role=statistics", window: statisticsWindow)
+    }
+
+    static func resizeStatisticsWindow(_ window: NSWindow, to contentSize: CGSize, showsGlobalUsage: Bool) {
+        window.contentMinSize = showsGlobalUsage ? CGSize(width: 660, height: 520) : contentSize
+        let frameSize = window.frameRect(forContentRect: CGRect(origin: .zero, size: contentSize)).size
+        var frame = CGRect(x: window.frame.midX - frameSize.width / 2,
+                           y: window.frame.maxY - frameSize.height,
+                           width: frameSize.width, height: frameSize.height)
+        if let screen = window.screen { frame = window.constrainFrameRect(frame, to: screen) }
+        guard window.frame != frame else { return }
+        guard window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            window.setFrame(frame, display: true)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            window.animator().setFrame(frame, display: true)
+        }
     }
 
     private func startGlobalUsageStatistics() {
@@ -962,7 +994,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #endif
     }
 
-    private var isPreview: Bool { Self.isPreviewMode }
+    private var isPreview: Bool {
+        #if DEBUG
+        // Hosted unit tests must not register live shortcuts against the
+        // installed app; a collision would open unrelated error settings.
+        Self.isPreviewMode || NSClassFromString("XCTestCase") != nil
+        #else
+        false
+        #endif
+    }
 
     private var hasShortcutMessage: Bool {
         permissions.shortcutMessage != nil || permissions.layoutShortcutMessage != nil || permissions.pinShortcutMessage != nil || permissions.multiLayoutShortcutMessage != nil || permissions.screenshotShortcutMessage != nil
@@ -1038,7 +1078,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refreshPermissions()
         if bringGuideToFront() { return false }
         if let guide = permissions.startupGuide { presentGuide(guide, manuallyOpened: false) }
-        else { presentSettings(source: "application-reopen-no-visible-windows") }
+        // Reopening a menu-bar app is not a request to open Settings.
+        // With permissions granted, stay in the menu bar until a command is chosen.
+        else { AppWindowLog.record("app.reopen-handled", detail: "reason=menu-bar-standby") }
         return false
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

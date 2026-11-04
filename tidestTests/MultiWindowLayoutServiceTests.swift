@@ -54,36 +54,56 @@ final class MultiWindowLayoutServiceTests: XCTestCase {
         XCTAssertEqual(events, 0)
     }
 
-    func testTracingRecordsUnmatchedResizeWithoutChangingWindowOperations() async {
+    func testMovePrecedesResizeWhenGrowingAtTheOldScreenEdge() {
+        let requested = CGRect(x: 0, y: 24, width: 1200, height: 800)
+        var frame = CGRect(x: 600, y: 24, width: 600, height: 800)
+        var writes: [String] = []
+        let written = MultiWindowLayoutService.writePlacement(in: requested,
+            isSettable: { _ in true }, setSize: { size in
+                writes.append("size")
+                // Model resizing being capped by the room to the right.
+                frame.size = CGSize(width: min(size.width, 1200 - frame.minX), height: size.height)
+                return .success
+            }, setPosition: { point in
+                writes.append("position")
+                frame.origin = point
+                return .success
+            })
+        XCTAssertTrue(written)
+        XCTAssertEqual(writes, ["position", "size"])
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: frame), .exact)
+    }
+
+    func testUnifiedCheckDoesNotRetryOrReanchorAnIncorrectFrame() {
         let requested = CGRect(x: 432, y: 33, width: 432, height: 1084)
-        func run(traced: Bool) async -> (WindowLayoutResult, [String], [String]) {
-            var frame = CGRect(x: 900, y: 60, width: 800, height: 600)
-            var operations: [String] = []
-            var events: [String] = []
-            let diagnose: ((String, CGRect?, String) -> Void)? = traced ? { event, actual, detail in
-                events.append("\(event) \(detail) width=\(actual?.width ?? -1)")
-            } : nil
-            let result = await MultiWindowLayoutService.performPlacement(in: requested,
-                readFrame: { operations.append("read"); return frame },
-                isSettable: { operations.append("settable:\($0)"); return true },
-                setSize: {
-                    operations.append("size:\($0)")
-                    frame.size = CGSize(width: 442, height: $0.height)
-                    return .success
-                },
-                setPosition: { operations.append("position:\($0)"); frame.origin = $0; return .success },
-                pause: { operations.append("pause"); return true }, diagnose: diagnose)
-            return (result, operations, events)
-        }
-        let plain = await run(traced: false)
-        let traced = await run(traced: true)
-        XCTAssertEqual(plain.0, traced.0)
-        XCTAssertEqual(plain.1, traced.1)
-        XCTAssertEqual(traced.0, .constrained)
-        XCTAssertTrue(traced.2.contains { $0.contains("wait.exhausted phase=resize.initial") && $0.contains("width=442.0") })
-        XCTAssertTrue(traced.2.contains { $0.contains("wait.exhausted phase=resize.afterMove") })
-        XCTAssertTrue(traced.2.contains { $0.contains("wait.poll phase=move.initial poll=1 matched=true") })
-        XCTAssertTrue(traced.2.contains { $0.contains("layout.end result=constrained") })
+        var frame = CGRect(x: 900, y: 60, width: 800, height: 600)
+        var writes = 0
+        let written = MultiWindowLayoutService.writePlacement(in: requested,
+            isSettable: { _ in true }, setSize: { size in
+                writes += 1
+                frame.size = CGSize(width: 442, height: size.height)
+                // An app can also change the origin while resizing.
+                frame.origin.x += 10
+                return .success
+            }, setPosition: { point in writes += 1; frame.origin = point; return .success })
+        XCTAssertTrue(written, "The write result must not claim the frame matches")
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: frame), .constrained)
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(frame, CGRect(x: 442, y: 33, width: 442, height: 1084))
+    }
+
+    func testUnifiedCheckSeparatesExactMismatchAndUnreadableFrames() {
+        let requested = CGRect(x: 432, y: 33, width: 432, height: 1084)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested,
+            actual: requested.offsetBy(dx: 2, dy: -2)), .exact)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested,
+            actual: CGRect(x: 432, y: 33, width: 435, height: 1084)), .constrained)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested,
+            actual: requested.offsetBy(dx: 3, dy: 0)), .constrained)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: nil), .unavailable)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: .zero), .unavailable)
+        XCTAssertTrue(LayoutWindowOutcome.Status.constrained.wasApplied)
+        XCTAssertFalse(LayoutWindowOutcome.Status.constrained.isSuccess)
     }
 
     func testVerificationIsQuietWhenAlignedAndOnlyWindowsBehindItOverlap() {
@@ -167,31 +187,31 @@ final class MultiWindowLayoutServiceTests: XCTestCase {
     }
 
     func testNonResizableWindowIsSkippedWithoutMovingOrResizing() async {
-        let original = CGRect(x: 100, y: 100, width: 800, height: 600)
         var writes = 0
-        let result = await MultiWindowLayoutService.performPlacement(
+        let written = MultiWindowLayoutService.writePlacement(
             in: CGRect(x: 0, y: 24, width: 400, height: 800),
-            readFrame: { original }, isSettable: { $0 != kAXSizeAttribute },
+            isSettable: { $0 != kAXSizeAttribute },
             setSize: { _ in writes += 1; return .success },
-            setPosition: { _ in writes += 1; return .success }, pause: { true })
+            setPosition: { _ in writes += 1; return .success })
 
-        XCTAssertEqual(result, .unavailable)
+        XCTAssertFalse(written)
         XCTAssertEqual(writes, 0)
     }
 
     func testSizeLimitDiscoveredAfterResizingKeepsClosestTargetPositionAndSize() async {
         let original = CGRect(x: 500, y: 60, width: 800, height: 600)
         var frame = original
-        let result = await MultiWindowLayoutService.performPlacement(
-            in: CGRect(x: 0, y: 24, width: 400, height: 800),
-            readFrame: { frame }, isSettable: { _ in true },
+        let requested = CGRect(x: 0, y: 24, width: 400, height: 800)
+        let written = MultiWindowLayoutService.writePlacement(
+            in: requested, isSettable: { _ in true },
             setSize: {
                 frame.size = CGSize(width: max(760, $0.width), height: max(560, $0.height))
                 return .success
             },
-            setPosition: { frame.origin = $0; return .success }, pause: { true })
+            setPosition: { frame.origin = $0; return .success })
 
-        XCTAssertEqual(result, .constrained)
+        XCTAssertTrue(written)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: frame), .constrained)
         XCTAssertEqual(frame, CGRect(x: 0, y: 24, width: 760, height: 800))
     }
 
@@ -199,25 +219,59 @@ final class MultiWindowLayoutServiceTests: XCTestCase {
         let original = CGRect(x: 500, y: 60, width: 800, height: 600)
         let requested = CGRect(x: 0, y: 24, width: 400, height: 800)
         var frame = original
-        let result = await MultiWindowLayoutService.performPlacement(in: requested,
-            readFrame: { frame }, isSettable: { _ in true },
+        let written = MultiWindowLayoutService.writePlacement(in: requested,
+            isSettable: { _ in true },
             setSize: { frame.size = $0; return .success },
-            setPosition: { frame.origin = $0; return .success }, pause: { true })
+            setPosition: { frame.origin = $0; return .success })
 
-        XCTAssertEqual(result, .exact)
+        XCTAssertTrue(written)
+        XCTAssertEqual(MultiWindowLayoutService.placementResult(in: requested, actual: frame), .exact)
         XCTAssertEqual(frame, requested)
     }
 
     func testUnavailablePermissionDoesNotAttemptWindowWrites() async {
-        let original = CGRect(x: 100, y: 100, width: 800, height: 600)
         var writes = 0
-        let result = await MultiWindowLayoutService.performPlacement(
+        let written = MultiWindowLayoutService.writePlacement(
             in: CGRect(x: 0, y: 24, width: 400, height: 800),
-            readFrame: { original }, isSettable: { _ in nil },
+            isSettable: { _ in nil },
             setSize: { _ in writes += 1; return .apiDisabled },
-            setPosition: { _ in writes += 1; return .apiDisabled }, pause: { true })
+            setPosition: { _ in writes += 1; return .apiDisabled })
 
-        XCTAssertEqual(result, .unavailable)
+        XCTAssertFalse(written)
         XCTAssertEqual(writes, 0)
+    }
+
+    func testFailedMoveDoesNotResizeAndFailedResizeIsNotRetried() {
+        let requested = CGRect(x: 432, y: 33, width: 432, height: 1084)
+        var writes: [String] = []
+        let moveFailed = MultiWindowLayoutService.writePlacement(in: requested,
+            isSettable: { _ in true }, setSize: { _ in writes.append("size"); return .success },
+            setPosition: { _ in writes.append("position"); return .cannotComplete })
+        XCTAssertFalse(moveFailed)
+        XCTAssertEqual(writes, ["position"])
+        writes = []
+        let resizeFailed = MultiWindowLayoutService.writePlacement(in: requested,
+            isSettable: { _ in true }, setSize: { _ in writes.append("size"); return .cannotComplete },
+            setPosition: { _ in writes.append("position"); return .success })
+        XCTAssertFalse(resizeFailed)
+        XCTAssertEqual(writes, ["position", "size"])
+    }
+
+    func testCancellationBetweenMoveAndResizeStopsFurtherWrites() async {
+        let task = Task {
+            var writes: [String] = []
+            let written = MultiWindowLayoutService.writePlacement(
+                in: CGRect(x: 0, y: 24, width: 400, height: 800), isSettable: { _ in true },
+                setSize: { _ in writes.append("size"); return .success },
+                setPosition: { _ in
+                    writes.append("position")
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return .success
+                })
+            return (written, writes)
+        }
+        let result = await task.value
+        XCTAssertFalse(result.0)
+        XCTAssertEqual(result.1, ["position"])
     }
 }

@@ -1,6 +1,6 @@
 # 组合布局时序诊断
 
-2026-11-03 初版日志标记为 `20261103.1`，当时仅增加诊断。当前格式为 `20261103.2`，同时包含下面记录的组合布局收尾修复。
+2026-11-03 初版日志标记为 `20261103.1`，当时仅增加诊断。`20261103.2` 包含下面记录的组合布局收尾修复。当前格式为 `20261104.1`，组合改为先移动、后设大小，全部写完后统一检查。
 
 ## 重现和保留记录
 
@@ -14,10 +14,11 @@
 
 - `preflight.result`、`placement.begin`：操作前的位置和大小。
 - `write.size.request/returned`、`write.position.request/returned`：实际发出的请求和系统返回码；`ax=0` 表示接口报告成功。
-- `wait.poll`：每一次等待后的读数、所属阶段及是否满足该阶段的条件。
-- `wait.exhausted`：六次等待结束，条件仍未满足；这不是尺寸限制的证明。
+- `placement.written`：单个窗口的写入结束；`completed=true` 只表示接口未报错，尚未检查是否到位。
+- `batch.writes-end`、`batch.check-begin/end`：整组写入与统一读回的分界，所有位置和尺寸写入应发生在 `batch.check-begin` 之前。
+- `wait.poll`、`wait.exhausted`：仅旧版组合及现有快速布局使用的分阶段等待；新版组合不再产生这些事件。等待结束仍未到位不是尺寸限制的证明。
 - `read.error`：读取失败的属性和系统返回码，避免把读取失败当成尺寸不支持。
-- `layout.end`、`placement.result`：调整函数退出时的结果和尺寸，区分 `exact`、`constrained` 和 `unavailable`。
+- `placement.result`：统一检查时的结果和尺寸，`phase=batch.check`，区分 `exact`、`constrained` 和 `unavailable`。这里的 `constrained` 仅表示位置或大小有偏差，不证明存在永久尺寸限制。
 - `activation.before/returned/after`：激活应用前后的位置和大小，以及激活请求是否被接受。
 - `raise.request/returned`、`reveal.after`：最后置前的返回码和整组显示后的尺寸。
 - `verification.final`：沿用现有结束后 300 毫秒的检查，同时记录调整结束时的尺寸、最终尺寸与遮挡窗口编号。
@@ -57,3 +58,15 @@
 最终双架构 Release 构建、完整签名、逐架构与安装后可执行文件指纹核对通过；已替换并启动 `/Applications/tidest.app`。版本仍为 2.0.13，未提交、推送或发布。最终安装记录及备份位置为 `build/LayoutPlacementFix-20261103/install-state.json`，构建日志为 `/private/tmp/tidest-layout-placement-fix-final-release.log`。
 
 原生界面自动化在本机未能触发全局组合布局快捷键，因此未完成真实 Chrome／终端／Codex 的修复后排列与撤销验收；这轮自动化未调整它们的位置或大小。真实闪烁手感留待用户复查，过程日志继续保留。
+
+## 2026-11-04 简化组合写入
+
+用户批准组合布局采用“先移动、再设置大小，最后统一检查”。组合服务不再调用快速布局的 `performLayout`：每个可操作窗口只写一次目标左上角、一次目标大小，所有窗口写完后统一读回完整矩形；没有中间轮询、第二次尺寸写入或位置补偿。预先检查窗口身份、显示器及权限，以及每次写入前的取消和显示器检查仍保留。单个窗口失败不阻塞后续窗口，可能已改变的窗口保留原始矩形供撤销。
+
+统一检查只将两点容差内到位的窗口标为 `placed/restored`，其他可读偏差标为 `constrained`。有偏差的窗口仍正常显示、置前并保留组合保存和撤销能力；统计记录为部分到位。恢复未到位的撤销条目仍保留。快速布局的原有顺序、等待及跨屏处理未修改。
+
+统一读回后仍保留原有显示结束后 300 毫秒的只读诊断，以区分写入后的偏差与稍后的变化。它不阻塞显露窗口，不做重试。覆盖层及飞行动画继续保留，因此移除中间等待并不代表界面动画耗时变为零。
+
+本次不添加 `bounds` 脚本通道、`AXEnhancedUserInterface` 状态切换或新的自动恢复策略。`bounds` 的应用支持、窗口身份匹配和自动化权限应另行对比验证；一次提交矩形不等于目标应用内部原子更新。
+
+11:56 已备份并替换 `/Applications/tidest.app`，通过原生界面重新启动。Debug 及相关测试目标编译、双架构 Release 构建、完整签名、原权限声明和安装后可执行文件指纹核对通过。本次未自动运行测试或调整真实窗口，排列效果与速度等待用户复现。安装记录及旧版备份位置见 `build/LayoutMoveFirst-20261104/install-state.json`；编译日志为 `/private/tmp/tidest-layout-move-first-build-for-testing-20261104.log` 和 `/private/tmp/tidest-layout-move-first-release-20261104.log`。版本仍为 2.0.13，未提交、推送或发布。

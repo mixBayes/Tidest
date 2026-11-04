@@ -1,7 +1,48 @@
+import AppKit
 import XCTest
 
 final class StatusMenuUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
+
+    @MainActor
+    func testSystemReopenThenOnlyStatisticsDoesNotCreateSettings() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-preview-menu-background", "--ui-preview-language=zh-Hans",
+                               "--ui-preview-update=up-to-date"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertFalse(app.windows["设置"].exists)
+
+        // Ask Launch Services to reopen the same running application, rather
+        // than treating XCTest activation as a reopen event.
+        let testAppURL = Bundle.main.bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("tidest.app").resolvingSymlinksInPath()
+        let matches = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == "com.mixbayes.tidest" && $0.bundleURL?.resolvingSymlinksInPath() == testAppURL
+        }
+        let running = try XCTUnwrap(matches.count == 1 ? matches.first : nil,
+                                   "The test must target the built application at \(testAppURL.path)")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.createsNewApplicationInstance = false
+        configuration.allowsRunningApplicationSubstitution = false
+        let reopened = try await NSWorkspace.shared.openApplication(at: XCTUnwrap(running.bundleURL), configuration: configuration)
+        XCTAssertEqual(reopened.processIdentifier, running.processIdentifier)
+        XCTAssertFalse(app.windows["设置"].waitForExistence(timeout: 1))
+
+        openPanel("usageStatisticsMenuItem", in: app)
+        let statistics = app.windows["操作统计"]
+        XCTAssertTrue(statistics.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.windows["设置"].exists)
+        statistics.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(statistics.waitForNonExistence(timeout: 2))
+        XCTAssertFalse(app.windows["设置"].waitForExistence(timeout: 1),
+                       "Closing Statistics must not reveal Settings when Settings was never selected")
+
+        openPanel("showSettings", in: app)
+        XCTAssertTrue(app.windows["设置"].waitForExistence(timeout: 3),
+                      "An explicit Settings selection must still open Settings")
+    }
 
     @MainActor
     func testFirstSelectionWorksWithLeftAndRightClickAndClosingDoesNotRevealSettings() {

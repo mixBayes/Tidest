@@ -1177,7 +1177,7 @@ final class PinnedWindowsController {
             }
             guard isCurrentEntryTask(id, token: token) else { return }
             if !previewMode { await combinationLayoutService.reveal(result.outcomes, topology: topology) }
-            if choices.count == combination.windows.count, result.outcomes.allSatisfy({ $0.status.isSuccess }) {
+            if choices.count == combination.windows.count, result.outcomes.allSatisfy({ $0.status.wasApplied }) {
                 await refreshCombinationPreview(updated, members: choices.mapValues(\.window))
                 guard isCurrentEntryTask(id, token: token) else { return }
             }

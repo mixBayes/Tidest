@@ -5,7 +5,7 @@ import OSLog
 /// input, document paths, screenshots, or the current key's characters.
 @MainActor
 enum AppWindowLog {
-    static let version = "20261103.1"
+    static let version = "20261104.1"
     private static let logger = Logger(subsystem: "com.mixbayes.tidest", category: "AppWindows")
     private static let session = String(UUID().uuidString.prefix(8))
     private static var sequence: UInt64 = 0

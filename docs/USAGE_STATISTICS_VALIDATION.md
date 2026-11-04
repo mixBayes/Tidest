@@ -24,3 +24,21 @@
 - `build/StatisticsMerge-Native.xcresult`：首次全量原生回归。
 - `build/StatisticsMerge-Verified.xcresult`：111 项原生测试通过；界面测试连接失败。
 - `build/StatisticsMerge/Build/Products/Release/tidest.app`：本次 Release 构建。
+
+## 页签与窗口尺寸调整（2026-11-04）
+
+- 移除页签旁重复的「操作统计」，改为浅灰底、明亮选中项的紧凑切换条；深色外观单独调整选中背景。
+- Tidest 操作页宽 480，高度按内容计算；全局使用页切换到 720 × 720，仍可手动调整大小。
+- 窗口宽高以 0.25 秒缓入缓出，保持顶部和水平中心；页面与选中项以 0.18 秒过渡。遵循系统「减少动态效果」设置。
+- 最终 Debug、Release 构建通过。5 项统计窗口原生测试通过，覆盖页面高度回报、紧凑尺寸、窗口复用与关闭重开、顶部与水平中心、动画中间尺寸及中途反向切换。
+- 通过本地示例预览核对浅色中文页签、双向展开与收拢、深色日文及英文文字和选中状态。过程中发现间接高度传递未回报，已改用系统直接尺寸回调，并补充真实页面高度回报的回归测试。
+- 新增界面测试检查两页尺寸及返回后的内容完整性；本机 Xcode 界面测试卡在启动测试进程，未进入用例，停止后改用电脑控制工具验收。
+- 最终测试报告：`build/StatisticsPanelRefresh-Verified.xcresult`；Release 产物：`build/StatisticsPanelRefresh/Build/Products/Release/tidest.app`。未替换已安装版本，未推送或发布。
+
+### 本机安装
+
+随后按用户要求，构建包含 arm64 与 x86_64 的通用 Release，沿用已安装版的 Developer ID 身份和签名规则，对应用及 Sparkle 辅助程序签名，备份替换并重启 `/Applications/tidest.app`。版本仍为 2.0.13（1）。签名验证、安装文件与构建的指纹比对通过，并确认只有一个安装版进程运行；本机效果交由用户查看。
+
+- 安装记录：`build/StatisticsPanelInstall-20261104/20261104-122258-769542c5/install-state.json`。
+- 旧版备份：`build/StatisticsPanelInstall-20261104/20261104-122258-769542c5/backups/tidest.app`。
+- 编译日志：`/private/tmp/tidest-statistics-panel-universal.log`。未推送或发布。

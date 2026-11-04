@@ -36,10 +36,10 @@ final class GlobalUsageStatisticsUITests: XCTestCase {
         app.buttons["globalUsageConfirmDeleteHistory"].click()
         app.buttons["完成"].click()
         XCTAssertEqual(app.staticTexts["globalUsageOpenedApplicationCount"].value as? String, "—")
-        app.radioButtons["Tidest 操作"].click()
+        app.buttons["statisticsActionsTab"].click()
         XCTAssertEqual(app.staticTexts["statisticsToday"].value as? String, "21")
         XCTAssertEqual(app.staticTexts["statisticsTotal"].value as? String, "97")
-        app.radioButtons["全局使用"].click()
+        app.buttons["statisticsGlobalTab"].click()
         XCTAssertTrue(app.buttons["globalUsagePauseButton"].exists)
     }
 
