@@ -278,7 +278,7 @@ final class MultiWindowLayoutService {
 
     /// Preflight the entire batch before the first write; revalidate topology and identity for each subsequent write.
     func apply(_ requests: [(LayoutWindowChoice, CGRect)], topology: [LayoutDisplay], restoring: Bool = false,
-               diagnostic: LayoutDiagnosticLog? = nil) async -> LayoutBatchResult {
+               requireAll: Bool = false, diagnostic: LayoutDiagnosticLog? = nil) async -> LayoutBatchResult {
         verificationTask?.cancel()
         guard !requests.isEmpty else { return LayoutBatchResult(outcomes: [], originals: []) }
         let diagnostic = diagnostic ?? LayoutDiagnosticLog()
@@ -303,6 +303,13 @@ final class MultiWindowLayoutService {
                 detail: "failure=\(String(describing: result.failure)) cachedMinimum=\(String(describing: choice.minimumSize))")
             if let frame = result.frame { preflight[choice.id] = frame }
             if let status = result.failure { failures[choice.id] = status }
+        }
+        // A switcher split is a pair. An already ineligible partner must not leave the other half resized.
+        if requireAll && !failures.isEmpty {
+            return LayoutBatchResult(outcomes: requests.map { choice, frame in
+                LayoutWindowOutcome(choice: choice, requested: frame, actual: preflight[choice.id],
+                                    status: failures[choice.id] ?? .notAttempted, diagnostic: diagnostic)
+            }, originals: [])
         }
         var statuses = failures
         var attempted: Set<UUID> = []

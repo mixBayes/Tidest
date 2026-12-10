@@ -35,9 +35,9 @@ private enum UsageTopic: String, CaseIterable {
         let shortcut = shortcut(settings) ?? settings.layoutShortcut
         switch self {
         case .switching:
-            return [settings.text("按住 %@，按 %@ 打开窗口列表", shortcut.modifierName, shortcut.keyName),
-                    settings.text("再按 %@，快速切换窗口。", shortcut.keyName),
-                    settings.text("松开按钮，将选中窗口置顶。")]
+            return [settings.text("按住 %@，按 %@ 选窗口。", shortcut.modifierName, shortcut.keyName),
+                    settings.text("按 →，预览右半屏。"),
+                    settings.text("松开 %@，两个窗口左右并排。", shortcut.modifierName)]
         case .layout:
             return [settings.text("鼠标移到窗口上，按 %@", shortcut.displayName),
                     settings.text("点击想要的位置，或按对应数字"),
@@ -56,7 +56,7 @@ private enum UsageTopic: String, CaseIterable {
 
     var hint: String {
         switch self {
-        case .switching: "也可以用方向键或鼠标选择，按 Esc 取消。"
+        case .switching: "也可以用鼠标选位置。按反方向键回到原位，松手只切窗。"
         case .layout: "按 1–9 选择位置，空格铺满屏幕，Esc 取消。"
         case .multiLayout: "预览期间窗口保持原位。模板只保存结构；回退可尽力还原窗口。"
         case .docking: "移到屏幕边缘展开停靠栏。拖出项目可移除；点图钉可在窗口关闭后保留。"
@@ -78,6 +78,11 @@ nonisolated struct UsageTimeline {
     var step: Int { min(Int(progress * 3), 2) }
     var layoutPanelOpacity: Double { transition(1.2, 1.5) * (1 - transition(5.4, 5.7)) }
     var layoutPlacement: Double { transition(6, 6.7) }
+    var switcherOpacity: Double { transition(0.35, 0.65) * (1 - transition(6, 6.18)) }
+    var returningToCenter: Bool { (0.52..<0.61).contains(progress) }
+    var previewsRightHalf: Bool { time >= 3 && !returningToCenter }
+    var pairPlacement: Double { transition(6.18, 6.85) }
+    var notesHasFocus: Bool { time >= 6.85 }
     var dockFlight: Double { transition(3.2, 4.7) }
 
     func transition(_ start: Double, _ end: Double) -> Double {
@@ -143,7 +148,7 @@ struct UsageGuideView: View {
                 }
             }
             VStack(spacing: 0) {
-                UsageDemo(topic: topic, progress: progress, settings: settings)
+                UsageDemo(topic: topic, progress: usesStaticSteps && topic == .switching ? [0.2, 0.5, 0.85][step] : progress, settings: settings)
                     .frame(height: 268)
                     .accessibilityHidden(true)
                 Divider()
@@ -298,7 +303,7 @@ private struct UsageDemo: View {
             Color.accentColor.opacity(0.055)
             HStack(spacing: 10) {
                 Image(systemName: "apple.logo")
-                Text(timeline.time >= 6.4 && topic != .layout ? "Notes" : "Safari").fontWeight(.semibold)
+                Text(topic == .switching ? (timeline.notesHasFocus ? settings.text("备忘录") : "Safari") : (timeline.time >= 6.4 && topic != .layout ? "Notes" : "Safari")).fontWeight(.semibold)
                 Spacer()
                 Image(systemName: "wifi")
                 Image(systemName: "battery.100percent")
@@ -338,34 +343,71 @@ private struct UsageDemo: View {
     }
 
     private var switching: some View {
-        let time = timeline.time
-        let notesSelected = (time >= 3 && time < 3.5) || time >= 4
-        let released = time >= 6.4
-        let listOpacity = timeline.transition(0.7, 1) * (1 - timeline.transition(6, 6.25))
+        let amount = timeline.pairPlacement
+        let right = timeline.previewsRightHalf
+        let notes = settings.text("备忘录")
         return ZStack(alignment: .topLeading) {
             demoWindow("Safari", symbol: "safari", tint: .blue)
-                .frame(width: 310, height: 174).offset(x: 90, y: 50)
-                .zIndex(released ? 0 : 1)
-            demoWindow("Notes", symbol: "note.text", tint: .orange)
-                .frame(width: 290, height: 168)
-                .offset(x: 260, y: 72)
-                .shadow(color: .black.opacity(released ? 0.12 : 0), radius: 10, y: 5)
-                .zIndex(released ? 1 : 0)
-            HStack(spacing: 8) {
-                switcherItem("Safari", symbol: "safari", selected: !notesSelected)
-                switcherItem("Notes", symbol: "note.text", selected: notesSelected)
+                .frame(width: blend(310, width / 2, amount), height: blend(174, height - 22, amount))
+                .offset(x: blend(90, 0, amount), y: blend(50, 22, amount))
+                .zIndex(timeline.notesHasFocus ? 0 : 1)
+            demoWindow(notes, symbol: "note.text", tint: .orange)
+                .overlay(alignment: .topLeading) {
+                    if timeline.notesHasFocus {
+                        Rectangle().fill(Color.accentColor).frame(width: 2, height: 16)
+                            .padding(.leading, 20).padding(.top, 42)
+                    }
+                }
+                .frame(width: blend(290, width / 2, amount), height: blend(168, height - 22, amount))
+                .offset(x: blend(260, width / 2, amount), y: blend(72, 22, amount))
+                .zIndex(timeline.notesHasFocus ? 1 : 0)
+            HStack(spacing: 12) {
+                switcherItem("Safari", symbol: "safari", selected: false)
+                VStack(spacing: 6) {
+                    ZStack {
+                        demoWindow(notes, symbol: "note.text", tint: .orange)
+                        if right {
+                            HStack(spacing: 1) {
+                                miniHalf("Safari", selected: false)
+                                miniHalf(notes, selected: true)
+                            }
+                        }
+                        VStack(spacing: 1) {
+                            SwitcherDirectionKey(symbol: "arrow.up", selected: false, size: 25)
+                            HStack(spacing: 1) {
+                                SwitcherDirectionKey(symbol: "arrow.left", selected: false, size: 25)
+                                SwitcherDirectionKey(symbol: "macwindow", selected: !right, size: 25)
+                                SwitcherDirectionKey(symbol: "arrow.right", selected: right, size: 25)
+                            }
+                            SwitcherDirectionKey(symbol: "arrow.down", selected: false, size: 25)
+                        }
+                    }
+                    .frame(width: 172, height: 90)
+                    Text(notes).font(.system(size: 10, weight: .semibold))
+                }
+                .padding(7)
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 2) }
             }
             .padding(12)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary) }
-            .opacity(listOpacity)
+            .opacity(timeline.switcherOpacity)
             .frame(width: width, height: height)
             .zIndex(2)
-            keycap(time >= 6 ? settings.text("松开 %@", settings.shortcut.modifierName)
-                   : settings.shortcut.symbolDisplayName, active: time >= 0.7 && time < 6)
-                .position(x: width / 2, y: 240)
-                .zIndex(3)
+            keycap(timeline.time >= 6 ? settings.text("松开 %@", settings.shortcut.modifierName)
+                   : timeline.returningToCenter ? settings.shortcut.modifierName + " + ←"
+                   : right ? settings.shortcut.modifierName + " + →" : settings.shortcut.symbolDisplayName,
+                   active: timeline.time < 6)
+                .position(x: width / 2, y: 240).zIndex(3)
         }
+    }
+
+    private func miniHalf(_ name: String, selected: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 5)
+            .fill(selected ? Color.accentColor.opacity(0.44) : .black.opacity(0.38))
+            .overlay(alignment: selected ? .bottomTrailing : .topLeading) {
+                Text(name).font(.caption2.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(.white).shadow(color: .black, radius: 1.5).padding(4)
+            }
     }
 
     private var layout: some View {

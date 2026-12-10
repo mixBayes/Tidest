@@ -39,7 +39,7 @@ struct SwitcherView: View {
                 }
                 HStack(spacing: 20) {
                     arrow("chevron.left", direction: -1)
-                    Text(settings.text("按 %@ 选择 · 松开 %@ 切换 · Esc 取消", settings.shortcut.keyName, settings.shortcut.modifierName))
+                    Text(settings.text("%@ 选窗口 · 方向键选位置 · 松开 %@ 完成", settings.shortcut.keyName, settings.shortcut.modifierName))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .help(selectionHelp)
                         .accessibilityIdentifier("switcherSelectionInstructions")
@@ -76,14 +76,17 @@ struct SwitcherView: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .rotation3DEffect(.degrees(depth == 0 ? 0 : -direction * WindowRowLayout.angle), axis: (x: 0, y: 1, z: 0), perspective: WindowRowLayout.perspective)
-                    .scaleEffect(depth == 0 ? 1 : WindowRowLayout.foldedScale)
-                    .position(x: layout.center(for: index), y: geometry.size.height / 2)
-                    .zIndex(Double(model.windows.count - depth))
                     .accessibilityLabel("\(window.applicationName)，\(window.title)")
                     .accessibilityAddTraits(depth == 0 ? [.isSelected] : [])
                     .help("\(window.applicationName) · \(window.title)")
                     .accessibilityIdentifier("windowCard-\(index)")
+                    .overlay {
+                        if depth == 0 { SwitcherPlacementView(model: model, target: window) }
+                    }
+                    .rotation3DEffect(.degrees(depth == 0 ? 0 : -direction * WindowRowLayout.angle), axis: (x: 0, y: 1, z: 0), perspective: WindowRowLayout.perspective)
+                    .scaleEffect(depth == 0 ? 1 : WindowRowLayout.foldedScale)
+                    .position(x: layout.center(for: index), y: geometry.size.height / 2)
+                    .zIndex(Double(model.windows.count - depth))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)

@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Carbon
 import XCTest
@@ -139,8 +140,13 @@ final class UsageStatisticsTests: XCTestCase {
         let content = window.contentView
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(content?.frame.width, UsageStatisticsView.windowSize.width)
-        XCTAssertEqual(content?.frame.height ?? 0, content?.fittingSize.height ?? 0, accuracy: 1)
-        XCTAssertGreaterThanOrEqual(content?.frame.height ?? 0, 520)
+        // The mounted host disables intrinsic sizing so AppKit can animate between tabs.
+        // Measure the initial action page before those sizing options are disabled.
+        let host = try XCTUnwrap(content as? NSHostingView<UsageStatisticsView>)
+        let expected = NSHostingView(rootView: host.rootView).fittingSize
+        XCTAssertEqual(host.frame.height, expected.height, accuracy: 1)
+        XCTAssertGreaterThan(host.frame.height, 300)
+        XCTAssertLessThan(host.frame.height, 450)
         XCTAssertTrue(window.styleMask.contains(.resizable))
         XCTAssertFalse(permissions.accessibilityGranted)
         delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))

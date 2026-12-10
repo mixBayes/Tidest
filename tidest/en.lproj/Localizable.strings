@@ -494,3 +494,12 @@
 "删除统计历史" = "Delete Usage History";
 "排除后会删除该应用已有的统计记录；恢复统计后只记录新的使用情况。" = "Excluding an app deletes its existing usage records. Restoring it records only new usage.";
 "统计历史未能删除，请重试。" = "Could not delete usage history. Try again.";
+"原位" = "Keep position";
+"%@ 选窗口 · 方向键选位置 · 松开 %@ 完成" = "%@ for windows · Arrows for position · Release %@ to finish";
+"松开 %@ 切到所选窗口。" = "Release %@ to switch to the selected window.";
+"方向键或鼠标选半屏，再按同一方向回到原位。Esc 取消。" = "Choose a half with an arrow key or the mouse. Press the same arrow again to keep the windows in place. Esc cancels.";
+"按住 %@，按 %@ 选窗口。" = "Hold %@ and press %@ to choose a window.";
+"按 →，预览右半屏。" = "Press → to preview the right half.";
+"松开 %@，两个窗口左右并排。" = "Release %@ to place the windows side by side.";
+"也可以用鼠标选位置。按反方向键回到原位，松手只切窗。" = "You can also point to a position. Press the opposite arrow to return to the center, then release to switch without moving either window.";
+"备忘录" = "Notes";

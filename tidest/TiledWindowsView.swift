@@ -14,7 +14,7 @@ struct TiledWindowsView: View {
             let selectedID = model.windows.indices.contains(model.selection.index) ? model.windows[model.selection.index].id : nil
             TileScrollContainer(layout: layout, selectedIndex: model.selection.index, selectedID: selectedID,
                                 selectionWasMovedByMouse: model.selectionWasMovedByMouse, hover: model.hoverWindow,
-                                content: WindowTilesContent(windows: model.windows, thumbnails: model.thumbnails,
+                                content: WindowTilesContent(model: model, windows: model.windows, thumbnails: model.thumbnails,
                                                             selectedIndex: model.selection.index, layout: layout,
                                                             choose: model.chooseWindow))
         }
@@ -23,6 +23,7 @@ struct TiledWindowsView: View {
 }
 
 private struct WindowTilesContent: View {
+    @ObservedObject var model: SwitcherController
     let windows: [WindowItem]
     let thumbnails: [UUID: NSImage]
     let selectedIndex: Int
@@ -44,11 +45,12 @@ private struct WindowTilesContent: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .position(x: frame.midX, y: frame.midY)
                 .accessibilityLabel("\(window.applicationName)，\(window.title)")
                 .accessibilityAddTraits(selected ? [.isSelected] : [])
                 .help("\(window.applicationName) · \(window.title)")
                 .accessibilityIdentifier("windowCard-\(index)")
+                .overlay { if selected { SwitcherPlacementView(model: model, target: window) } }
+                .position(x: frame.midX, y: frame.midY)
             }
 
             if windows.indices.contains(selectedIndex) {

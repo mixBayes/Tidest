@@ -32,7 +32,7 @@ final class TiledMouseSelectionTests: XCTestCase {
 
         controller.hoverWindow(controller.windows[2].id)
 
-        XCTAssertEqual(controller.selection.index, 0)
+        XCTAssertEqual(controller.selection.index, 1)
         XCTAssertFalse(controller.selectionWasMovedByMouse)
         XCTAssertTrue(controller.isPresented)
     }
@@ -47,18 +47,18 @@ final class TiledMouseSelectionTests: XCTestCase {
         defer { subscription.cancel() }
 
         controller.hoverWindow(UUID())
-        controller.hoverWindow(controller.windows[0].id)
+        controller.hoverWindow(controller.windows[1].id)
         XCTAssertEqual(changes, 0)
         XCTAssertFalse(controller.selectionWasMovedByMouse)
 
-        controller.hoverWindow(controller.windows[1].id)
+        controller.hoverWindow(controller.windows[2].id)
         XCTAssertEqual(changes, 1)
-        controller.hoverWindow(controller.windows[1].id)
+        controller.hoverWindow(controller.windows[2].id)
         XCTAssertEqual(changes, 1)
 
         controller.move(1)
         XCTAssertEqual(changes, 2)
-        controller.hoverWindow(controller.windows[2].id)
+        controller.hoverWindow(controller.windows[3].id)
         XCTAssertEqual(changes, 2)
         XCTAssertFalse(controller.selectionWasMovedByMouse)
     }

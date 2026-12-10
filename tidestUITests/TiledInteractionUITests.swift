@@ -13,13 +13,13 @@ final class TiledInteractionUITests: XCTestCase {
         app.launch()
         let panel = app.dialogs["Tidest 切换窗口"]
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
-        app.activate()
 
         let document = app.buttons["windowCard-0"]
         let viewport = app.scrollViews.firstMatch
         XCTAssertTrue(viewport.frame.contains(document.frame))
         // Establish the pointer's position before asserting mouse selection;
         // the launch may inherit a pointer over any preview from a prior test.
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.02)).hover()
         document.hover()
         assertSelection(app, title: "文稿", index: 0)
         XCTAssertTrue(panel.exists, "Hover must select without committing")
@@ -39,7 +39,7 @@ final class TiledInteractionUITests: XCTestCase {
         // Keep the pointer over the old screenshot while the keyboard chooses
         // another one; view updates alone must not simulate new mouse movement.
         document.hover()
-        app.typeKey(.rightArrow, modifierFlags: [])
+        panel.typeKey(.tab, modifierFlags: .option)
         assertSelection(app, title: "下载", index: 1)
         XCTAssertFalse(app.buttons["windowCard-0"].isSelected)
         XCTAssertTrue(panel.exists)
@@ -51,10 +51,45 @@ final class TiledInteractionUITests: XCTestCase {
         assertSelection(app, title: "项目资料", index: 2)
         XCTAssertTrue(panel.exists)
         saveScreenshot(panel, name: "平铺 · 再次移动鼠标恢复预选")
-        project.click()
+        project.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).click()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == NO"), object: panel)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 2), .completed)
         XCTAssertFalse(app.staticTexts["selectedWindowTitle"].exists)
+    }
+
+    @MainActor
+    func testFivePositionsWithKeyboardAndMouseInBothPreviews() {
+        for tiled in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ui-preview-switcher", "--ui-preview-count=3", "--ui-preview-language=zh-Hans"]
+                + (tiled ? ["--ui-preview-tiled"] : [])
+            app.launch()
+            let panel = app.dialogs["Tidest 切换窗口"]
+            let title = app.staticTexts["selectedWindowTitle"]
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            XCTAssertEqual(title.value as? String, "下载")
+            let center = app.buttons["switchPlacement-original"]
+            XCTAssertTrue(center.isSelected)
+            for (key, id) in [(XCUIKeyboardKey.leftArrow, "left"), (.rightArrow, "right"), (.upArrow, "top"), (.downArrow, "bottom")] {
+                panel.typeKey(key, modifierFlags: [])
+                XCTAssertTrue(app.buttons["switchPlacement-" + id].isSelected)
+                XCTAssertEqual(title.value as? String, "下载")
+                panel.typeKey(key, modifierFlags: [])
+                XCTAssertTrue(center.isSelected)
+            }
+            app.buttons["switchPlacement-left"].hover()
+            XCTAssertTrue(app.buttons["switchPlacement-left"].isSelected)
+            app.buttons["switchPlacement-right"].click()
+            XCTAssertTrue(app.buttons["switchPlacement-right"].isSelected)
+            panel.typeKey(.tab, modifierFlags: .option)
+            // The key monitor changes the selection before SwiftUI publishes the new AX title.
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "项目资料"), object: title)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+            XCTAssertTrue(center.isSelected)
+            panel.typeKey(.escape, modifierFlags: [])
+            XCTAssertFalse(title.exists)
+            app.terminate()
+        }
     }
 
     @MainActor

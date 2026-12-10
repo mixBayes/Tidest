@@ -16,6 +16,24 @@ final class UsageTimelineTests: XCTestCase {
         XCTAssertEqual(at(6.8).layoutPlacement, 1)
     }
 
+    func testSwitchPreviewsBeforeReleaseAndFocusFollowsPlacement() {
+        func at(_ seconds: Double) -> UsageTimeline { UsageTimeline(progress: seconds / UsageTimeline.duration) }
+        XCTAssertEqual(at(1).switcherOpacity, 1)
+        XCTAssertFalse(at(1).previewsRightHalf)
+        XCTAssertTrue(at(4.5).previewsRightHalf)
+        XCTAssertEqual(at(4.5).pairPlacement, 0)
+        XCTAssertTrue(at(5).returningToCenter)
+        XCTAssertFalse(at(5).previewsRightHalf)
+        XCTAssertEqual(at(5).pairPlacement, 0)
+        XCTAssertTrue(at(5.7).previewsRightHalf)
+        XCTAssertEqual(at(6).pairPlacement, 0)
+        XCTAssertGreaterThan(at(6.5).pairPlacement, 0)
+        XCTAssertFalse(at(6.5).notesHasFocus)
+        XCTAssertEqual(at(7.5).pairPlacement, 1)
+        XCTAssertEqual(at(7.5).switcherOpacity, 0)
+        XCTAssertTrue(at(7.5).notesHasFocus)
+    }
+
     func testSeekingCanStopBetweenThePickupAndTheDock() {
         let beginning = UsageTimeline(progress: 3.2 / UsageTimeline.duration)
         let midway = UsageTimeline(progress: 3.95 / UsageTimeline.duration)

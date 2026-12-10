@@ -86,8 +86,8 @@ final class UsageGuideUITests: XCTestCase {
             saveScreenshot(app, name: "layout-" + name)
         }
         app.buttons["usageTopic-switching"].click()
-        XCTAssertEqual(app.buttons["usageStep1"].label, "2. 再按 Tab，快速切换窗口。")
-        XCTAssertEqual(app.buttons["usageStep2"].label, "3. 松开按钮，将选中窗口置顶。")
+        XCTAssertEqual(app.buttons["usageStep1"].label, "2. 按 →，预览右半屏。")
+        XCTAssertEqual(app.buttons["usageStep2"].label, "3. 松开 Option，两个窗口左右并排。")
     }
 
     @MainActor

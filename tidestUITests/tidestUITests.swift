@@ -45,9 +45,9 @@ final class tidestUITests: XCTestCase {
         app.activate()
         let selected = app.staticTexts["selectedWindowTitle"]
         XCTAssertTrue(selected.waitForExistence(timeout: 5))
-        XCTAssertEqual(selected.value as? String, "文稿")
+        XCTAssertEqual(selected.value as? String, "下载")
         saveScreenshot(app, name: "Finder 多窗口书页效果")
-        for expected in ["下载", "项目资料", "图片", "归档", "文稿"] {
+        for expected in ["项目资料", "图片", "归档", "文稿", "下载"] {
             app.typeKey(.tab, modifierFlags: .option)
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: selected)
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 2), .completed)
@@ -62,8 +62,16 @@ final class tidestUITests: XCTestCase {
         app.launch()
         let selected = app.staticTexts["selectedWindowTitle"]
         XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        // Start the geometry checks on the landscape document.
+        app.buttons["上一个窗口"].click()
         XCTAssertEqual(selected.value as? String, "文稿")
-        let baseHeight = app.buttons["windowCard-0"].frame.height
+        let firstCard = app.buttons["windowCard-0"]
+        let overlay = app.dialogs["Tidest 切换窗口"].frame
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(firstCard.frame.midX - overlay.midX) <= 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 3), .completed)
+        let baseHeight = firstCard.frame.height
         assertSelectedCard(app, index: 0, aspectRatio: 2.0, baseHeight: baseHeight)
         let first = app.buttons["windowCard-0"].frame
         var previousX = first.maxX
@@ -95,14 +103,14 @@ final class tidestUITests: XCTestCase {
         app.launch()
         let selected = app.staticTexts["selectedWindowTitle"]
         XCTAssertTrue(selected.waitForExistence(timeout: 5))
-        let card = app.buttons["windowCard-0"]
+        let card = app.buttons["windowCard-1"]
         let initialFrame = card.frame
         let initialImage = card.screenshot().pngRepresentation
         XCTAssertEqual(app.progressIndicators.count, 0)
         saveScreenshot(app, name: "静默刷新前")
         // The sample updates after five seconds without requesting screen access.
         Thread.sleep(forTimeInterval: 6)
-        XCTAssertEqual(selected.value as? String, "文稿")
+        XCTAssertEqual(selected.value as? String, "下载")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "windowCard-")).count, 5)
         XCTAssertEqual(app.progressIndicators.count, 0)
         XCTAssertFalse(app.staticTexts["正在读取窗口…"].exists)
@@ -197,9 +205,10 @@ final class tidestUITests: XCTestCase {
         }
         saveScreenshot(app, name: "平铺 · \(count) 个窗口与原始截图比例")
 
-        // Verify keyboard reveal without mouse travel preselecting screenshots
-        // on the way to the navigation button.
-        app.typeKey(.leftArrow, modifierFlags: [])
+        // Move straight to the button without hovering intervening cards.
+        let previous = app.buttons["上一个窗口"]
+        CGWarpMouseCursorPosition(CGPoint(x: previous.frame.midX, y: previous.frame.midY))
+        previous.click()
         let lastSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "归档 \(count)"), object: selected)
         XCTAssertEqual(XCTWaiter.wait(for: [lastSelected], timeout: 3), .completed)
         let lastCard = app.buttons["windowCard-\(count - 1)"]
@@ -219,8 +228,14 @@ final class tidestUITests: XCTestCase {
 
     @MainActor
     private func assertSelectedCard(_ app: XCUIApplication, index: Int, aspectRatio: Double, baseHeight: CGFloat) {
-        let selectedFrame = app.buttons["windowCard-\(index)"].frame
+        let card = app.buttons["windowCard-\(index)"]
         let overlay = app.dialogs["Tidest 切换窗口"].frame
+        // Accessibility exposes the moving card during its 0.2-second transition.
+        let centered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(card.frame.midX - overlay.midX) <= 1 && abs(card.frame.height - baseHeight) <= 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [centered], timeout: 3), .completed)
+        let selectedFrame = card.frame
         XCTAssertEqual(selectedFrame.height, baseHeight, accuracy: 1)
         XCTAssertEqual(selectedFrame.width / selectedFrame.height, aspectRatio, accuracy: 0.01)
         XCTAssertEqual(selectedFrame.midX, overlay.midX, accuracy: 1)

@@ -219,8 +219,10 @@ final class ScreenshotEditorTests: XCTestCase {
         defer { window.close() }
         let cases: [(CGPoint, CGPoint, CGRect)] = [
             (CGPoint(x: 507, y: 665), CGPoint(x: 507, y: 615), CGRect(x: 0, y: 0, width: 1000, height: 650)),
-            (CGPoint(x: 984, y: 697), CGPoint(x: 904, y: 647), CGRect(x: 0, y: 0, width: 920, height: 650)),
-            (CGPoint(x: 997, y: 685), CGPoint(x: 917, y: 635), CGRect(x: 0, y: 0, width: 920, height: 650)),
+            // Only the corner resizes diagonally. The two longer arms resize one edge.
+            (CGPoint(x: 997, y: 697), CGPoint(x: 917, y: 647), CGRect(x: 0, y: 0, width: 920, height: 650)),
+            (CGPoint(x: 984, y: 697), CGPoint(x: 904, y: 647), CGRect(x: 0, y: 0, width: 1000, height: 650)),
+            (CGPoint(x: 997, y: 685), CGPoint(x: 917, y: 635), CGRect(x: 0, y: 0, width: 920, height: 700)),
             (CGPoint(x: 997, y: 357), CGPoint(x: 917, y: 377), CGRect(x: 0, y: 0, width: 920, height: 700))
         ]
         for (start, end, expected) in cases {

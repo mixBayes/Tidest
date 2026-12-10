@@ -89,24 +89,24 @@ final class WindowScrollTests: XCTestCase {
             NSApp.sendEvent(TestScrollEvent(event, window: panel, windowNumber: panel.windowNumber))
         }
 
-        XCTAssertEqual(controller.selection.index, 0)
-        send(event(y: -1, precise: false))
         XCTAssertEqual(controller.selection.index, 1)
-        send(event(x: 30, phase: .began))
+        send(event(y: -1, precise: false))
         XCTAssertEqual(controller.selection.index, 2)
+        send(event(x: 30, phase: .began))
+        XCTAssertEqual(controller.selection.index, 0)
         send(event(x: 100, phase: .changed))
         send(event(x: 100, momentum: .began))
-        XCTAssertEqual(controller.selection.index, 2)
+        XCTAssertEqual(controller.selection.index, 0)
         XCTAssertTrue(controller.isPresented)
 
         // A scroll for another window must not change the switcher's selection.
         let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
         NSApp.sendEvent(TestScrollEvent(event(y: -1, precise: false), window: other, windowNumber: other.windowNumber))
-        XCTAssertEqual(controller.selection.index, 2)
+        XCTAssertEqual(controller.selection.index, 0)
 
         let tab = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 1, windowNumber: panel.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: UInt16(kVK_Tab)))
         NSApp.sendEvent(tab)
-        XCTAssertEqual(controller.selection.index, 0)
+        XCTAssertEqual(controller.selection.index, 1)
         XCTAssertTrue(controller.isPresented)
     }
 

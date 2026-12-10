@@ -21,7 +21,18 @@ final class SwitcherController: ObservableObject {
     private var panel: SwitcherPanel?
     private var sessionID = UUID()
     private var queuedSteps = 0
-    private var selectionWasChanged = false
+    @Published private(set) var placement = SwitcherPlacement.original
+    private(set) var sourceID: UUID?
+    private let layoutService = MultiWindowLayoutService()
+    private var placementTask: Task<Void, Never>?
+    private var pointerAtLastChoice = NSEvent.mouseLocation
+    var sourceWindow: WindowItem? { windows.first { $0.id == sourceID } }
+    var canChoosePlacement: Bool {
+        guard let sourceWindow, windows.indices.contains(selection.index) else { return false }
+        let selected = windows[selection.index]
+        return sourceWindow.id != selected.id && !sourceWindow.minimized && !selected.minimized
+            && (previewMode || (sourceWindow.captureID != nil && selected.captureID != nil))
+    }
     private var commitRequested = false
     private var loadTask: Task<Void, Never>?
     private var messageTask: Task<Void, Never>?
@@ -79,22 +90,33 @@ final class SwitcherController: ObservableObject {
         guard shortcutRepeat.keyDown(at: ProcessInfo.processInfo.systemUptime) else { return }
         if !previewMode { DailyActivityReporter.shared.recordActivity() }
         if isPresented {
-            if isLoading { queuedSteps += direction }
+            if isLoading { queuedSteps += direction; resetPlacement() }
             else { move(direction) }
             return
         }
+        placementTask?.cancel()
         sessionID = UUID()
         let session = sessionID
         loadTask?.cancel()
         startupTask?.cancel()
         startupTask = nil
-        queuedSteps = 0
+        queuedSteps = direction
         commitRequested = false
         message = nil
         selectionWasMovedByMouse = false
-        selectionWasChanged = false
-        windows = catalog.currentWindows()
-        selection.begin(count: windows.count, steps: 0)
+        // Freeze the stacking order before our panel takes keyboard focus.
+        let openingOrder = WindowCatalog.captureCandidates()
+        let cached = WindowCatalog.ordered(catalog.cachedWindows, candidates: openingOrder).filter {
+            $0.captureID == nil || $0.stackOrder != Int.max
+        }
+        let regularPIDs = Set(NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }.map(\.processIdentifier))
+        let firstTwo = openingOrder.lazy.filter { regularPIDs.contains($0.processID) }.prefix(2)
+        let cacheReady = !cached.isEmpty && firstTwo.allSatisfy { candidate in
+            cached.contains { $0.captureID == candidate.id && $0.processID == candidate.processID }
+        }
+        beginSelection(cacheReady ? cached : [], steps: direction)
         isLoading = windows.isEmpty
         presentPanel()
         startShortcutTimer()
@@ -107,10 +129,11 @@ final class SwitcherController: ObservableObject {
             else { clearPreviews() }
             guard session == sessionID, isPresented else { return }
             if isLoading {
-                windows = entries
-                selection.begin(count: entries.count, steps: queuedSteps)
+                let pendingPlacement = placement
+                beginSelection(WindowCatalog.ordered(entries, candidates: openingOrder), steps: queuedSteps)
+                if canChoosePlacement { placement = pendingPlacement }
             } else {
-                replaceWindowSnapshot(entries, preservingSelection: selectionWasChanged)
+                replaceWindowSnapshot(entries)
             }
             isLoading = false
             if entries.isEmpty {
@@ -123,28 +146,63 @@ final class SwitcherController: ObservableObject {
 
     func releaseShortcutKey() { shortcutRepeat.keyUp() }
 
-    func replaceWindowSnapshot(_ entries: [WindowItem], preservingSelection: Bool = true) {
+    func beginSelection(_ entries: [WindowItem], steps: Int = 1) {
+        sourceID = entries.first?.id
+        windows = entries
+        resetPlacement()
+        selection.begin(count: entries.count, steps: steps)
+    }
+
+    func replaceWindowSnapshot(_ entries: [WindowItem]) {
         let selectedID = windows.indices.contains(selection.index) ? windows[selection.index].id : nil
-        let index = preservingSelection
-            ? entries.firstIndex { $0.id == selectedID } ?? min(selection.index, max(0, entries.count - 1))
-            : 0
+        let index = entries.firstIndex { $0.id == selectedID } ?? min(selection.index, max(0, entries.count - 1))
         windows = entries
         selection.begin(count: entries.count, steps: index)
+        if !canChoosePlacement || entries[index].id != selectedID { resetPlacement() }
+    }
+
+    private func resetPlacement() {
+        placement = .original
+        pointerAtLastChoice = NSEvent.mouseLocation
+    }
+
+    func choosePlacement(_ newValue: SwitcherPlacement) {
+        guard isPresented, !commitRequested, isLoading || canChoosePlacement else { return }
+        placement = newValue
+        pointerAtLastChoice = NSEvent.mouseLocation
+    }
+
+    func pressPlacementArrow(_ direction: SwitcherPlacement) {
+        switch (placement, direction) {
+        case (.left, .right), (.right, .left), (.top, .bottom), (.bottom, .top):
+            choosePlacement(.original)
+        default:
+            choosePlacement(placement == direction ? .original : direction)
+        }
+    }
+
+    func hoverPlacement(_ newValue: SwitcherPlacement) {
+        guard NSApp.currentEvent?.type == .mouseMoved, NSEvent.mouseLocation != pointerAtLastChoice else { return }
+        choosePlacement(newValue)
     }
 
     func move(_ direction: Int) {
         guard !isLoading, !windows.isEmpty else { return }
-        selectionWasChanged = true
+        var next = selection
+        next.move(direction)
         selectionWasMovedByMouse = false
-        withAnimation(.easeInOut(duration: 0.2)) { selection.move(direction) }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selection = next
+            resetPlacement()
+        }
         capturePreviews()
     }
 
     func hoverWindow(_ id: UUID) {
         guard isPresented, settings.displayMode == .tiled, !isLoading,
               let index = windows.firstIndex(where: { $0.id == id }) else { return }
-        selectionWasChanged = true
         guard index != selection.index else { return }
+        resetPlacement()
         selectionWasMovedByMouse = true
         selection.select(index)
         capturePreviews()
@@ -163,6 +221,7 @@ final class SwitcherController: ObservableObject {
 
     func choose(_ index: Int) {
         guard !isLoading, windows.indices.contains(index) else { return }
+        resetPlacement()
         selection.select(index)
         commit()
     }
@@ -172,13 +231,43 @@ final class SwitcherController: ObservableObject {
         if isLoading { commitRequested = true; return }
         guard windows.indices.contains(selection.index) else { dismiss(); return }
         let target = windows[selection.index]
+        let source = canChoosePlacement ? sourceWindow : nil
+        let chosen = placement
         dismiss()
-        if !previewMode {
-            if !catalog.activate(target) { showMessage("这个窗口暂时无法切换，请再试一次") }
+        #if DEBUG
+        if previewMode {
+            lastPreviewCommit = (source?.id, target.id, chosen)
+            return
+        }
+        #endif
+        guard chosen != .original, let source else { activate(target); return }
+        let displays = LayoutDisplay.current()
+        guard let frame = AXAccess.frame(source.element),
+              let display = SwitcherPlacement.display(for: frame, in: displays),
+              let frames = chosen.frames(in: display.layoutArea) else { activate(target); return }
+        let requests = [(source, frames.source), (target, frames.selected)].map { window, frame in
+            (LayoutWindowChoice(window: window, processLaunchDate: nil), frame)
+        }
+        placementTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let result = await layoutService.apply(requests, topology: displays, requireAll: true)
+            guard !Task.isCancelled else { return }
+            if result.outcomes.allSatisfy({ $0.status.wasApplied }) {
+                _ = AXUIElementPerformAction(source.element, kAXRaiseAction as CFString)
+            }
+            activate(target)
         }
     }
 
+    private func activate(_ target: WindowItem) {
+        if !catalog.activate(target) { showMessage("这个窗口暂时无法切换，请再试一次") }
+    }
+
     func dismiss() {
+        placementTask?.cancel()
+        placementTask = nil
+        sourceID = nil
+        resetPlacement()
         sessionID = UUID()
         messageTask?.cancel()
         messageTask = nil
@@ -275,16 +364,19 @@ final class SwitcherController: ObservableObject {
             if !previewMode && !settings.shortcut.modifiersAreHeld(event.modifierFlags) { commit() }
             return false
         }
+        if commitRequested { return true }
         if settings.shortcut.matches(event) {
             guard shortcutRepeat.keyDown(at: ProcessInfo.processInfo.systemUptime) else { return true }
-            if isLoading { queuedSteps += 1 } else { move(1) }
+            if isLoading { queuedSteps += 1; resetPlacement() } else { move(1) }
+            return true
+        }
+        if let direction = SwitcherPlacement(keyCode: event.keyCode) {
+            if !event.isARepeat { pressPlacementArrow(direction) }
             return true
         }
         switch Int(event.keyCode) {
         case kVK_Escape: dismiss()
-        case kVK_LeftArrow: move(-1)
-        case kVK_RightArrow: move(1)
-        case kVK_Return, kVK_Space: commit()
+        case kVK_Return, kVK_Space: if placement == .original { commit() }
         default: break
         }
         return true
@@ -302,8 +394,8 @@ final class SwitcherController: ObservableObject {
                     if self.previewMode { self.releaseShortcutKey() } else { self.commit() }
                     return
                 }
-                if self.shortcutRepeat.tick(at: ProcessInfo.processInfo.systemUptime, modifiersDown: modifiersDown, keyDown: CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(self.settings.shortcut.keyCode))) {
-                    if self.isLoading { self.queuedSteps += 1 } else { self.move(1) }
+                if self.placement == .original, self.shortcutRepeat.tick(at: ProcessInfo.processInfo.systemUptime, modifiersDown: modifiersDown, keyDown: CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(self.settings.shortcut.keyCode))) {
+                    if self.isLoading { self.queuedSteps += 1; self.resetPlacement() } else { self.move(1) }
                 }
             }
         }
@@ -414,7 +506,9 @@ final class SwitcherController: ObservableObject {
     }
 
     #if DEBUG
+    private(set) var lastPreviewCommit: (source: UUID?, target: UUID, placement: SwitcherPlacement)?
     func showPreview(count: Int = 5) {
+        lastPreviewCommit = nil
         previewMode = true
         selectionWasMovedByMouse = false
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -445,7 +539,7 @@ final class SwitcherController: ObservableObject {
                 }
             }
         }
-        selection.begin(count: windows.count, steps: 0)
+        beginSelection(windows)
         presentPanel()
         startShortcutTimer()
     }

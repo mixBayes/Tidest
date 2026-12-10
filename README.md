@@ -42,9 +42,11 @@ Choose **Done** or press **Enter** to copy the image; with the selection tool, d
 
 ### Switch windows
 
-1. Hold **Option** and press **Tab** to open the switcher.
+1. Hold **Option** and press **Tab** to open the window previews.
 2. Keep Option held and press Tab to select the next window. Hold both keys to advance about once per second.
-3. Release Option to bring the selected window forward.
+3. Release Option to switch without moving anything. To split the screen first, press an arrow or point at one of the five controls on the selected preview. On release, that window takes the chosen half and the original window takes the other half on its display. The selected window gets keyboard focus.
+
+Press the opposite arrow to return to the center and keep both windows in place. Pressing the same arrow again or pointing to the center also works. Choosing another window resets the position.
 
 Click a preview to switch immediately. Press Esc or click outside the panel to cancel.
 

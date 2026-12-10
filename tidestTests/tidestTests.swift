@@ -203,17 +203,16 @@ final class tidestTests: XCTestCase {
     }
 
     @MainActor
-    func testFreshListSelectsNewFrontmostWindowBeforeUserInteraction() {
+    func testFirstTabSelectsSecondWindowAndRefreshKeepsBothIdentities() {
         let controller = SwitcherController()
-        let oldTop = makeWindow(processID: 42, title: "Old top")
-        let newTop = makeWindow(processID: 99, title: "New top")
-        controller.replaceWindowSnapshot([oldTop])
-        controller.replaceWindowSnapshot([newTop, oldTop], preservingSelection: false)
-        XCTAssertEqual(controller.selection.index, 0)
-        XCTAssertEqual(controller.windows[0].id, newTop.id)
-        controller.move(1)
-        controller.replaceWindowSnapshot([oldTop, newTop])
-        XCTAssertEqual(controller.windows[controller.selection.index].id, oldTop.id)
+        let a = makeWindow(processID: 42, title: "A")
+        let b = makeWindow(processID: 99, title: "B")
+        let c = makeWindow(processID: 17, title: "C")
+        controller.beginSelection([a, b, c])
+        XCTAssertEqual(controller.selection.index, 1)
+        controller.replaceWindowSnapshot([c, a, b])
+        XCTAssertEqual(controller.windows[controller.selection.index].id, b.id)
+        XCTAssertEqual(controller.sourceID, a.id)
     }
 
     @MainActor
