@@ -264,7 +264,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.menu = makeStatusMenu()
+        let menu = makeStatusMenu()
+        item.menu = menu
+        NotificationCenter.default.addObserver(self, selector: #selector(statusMenuDidBeginTracking(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: menu)
         if let button = item.button {
             button.image = NSImage(named: "MenuBarIcon")
             button.image?.isTemplate = true
@@ -276,8 +279,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func menuWillOpen(_ menu: NSMenu) {
         AppWindowLog.record("menu.will-open", detail: "attached=\(menu === statusItem?.menu) items=\(menu.numberOfItems)")
-        updateReminder.hide()
         DailyActivityReporter.shared.recordActivity()
+    }
+
+    @objc private func statusMenuDidBeginTracking(_ notification: Notification) {
+        // AppKit also calls menuWillOpen while collecting accessibility information.
+        updateReminder.hide()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -1118,6 +1125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func applicationWillTerminate(_ notification: Notification) {
         AppWindowLog.record("app.will-terminate")
+        if let menu = statusItem?.menu {
+            NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: menu)
+        }
         diagnosticObservers.forEach { NotificationCenter.default.removeObserver($0) }
         diagnosticObservers.removeAll()
         globalUsageCollector?.checkpoint()
