@@ -352,9 +352,10 @@ final class SettingsUITests: XCTestCase {
         app.activate()
         recorder.click()
         XCTAssertTrue(app.staticTexts["按 Esc 取消"].waitForExistence(timeout: 2))
-        app.typeKey("k", modifierFlags: [.command, .shift])
+        // Command-Shift-K may be registered by Notion's system-wide search.
+        app.typeKey("k", modifierFlags: [.control, .command])
         let commandRecorded = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
-            (object as? XCUIElement)?.label.contains("Shift + Command + K") == true
+            (object as? XCUIElement)?.label.contains("Control + Command + K") == true
         }, object: recorder)
         XCTAssertEqual(XCTWaiter.wait(for: [commandRecorded], timeout: 3), .completed)
         app.activate()

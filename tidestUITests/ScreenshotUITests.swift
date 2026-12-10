@@ -138,8 +138,9 @@ final class ScreenshotUITests: XCTestCase {
             XCTAssertLessThan(secondary.frame.maxY, toolbar.frame.minY)
         }
         capture(overlay, name: "Full display options above the main toolbar")
+        // The corner tip resizes both axes. Farther down the vertical arm, only width changes.
         let corner = overlay.coordinate(withNormalizedOffset: .zero)
-            .withOffset(.init(dx: overlay.frame.width - 3, dy: 12))
+            .withOffset(.init(dx: overlay.frame.width - 3, dy: 3))
         corner.press(forDuration: 0.1, thenDragTo: corner.withOffset(.init(dx: -80, dy: 60)))
         XCTAssertEqual(toolbar.frame, originalFrame)
         app.buttons["screenshotCopy"].click()

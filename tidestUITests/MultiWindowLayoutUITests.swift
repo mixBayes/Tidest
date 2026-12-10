@@ -108,22 +108,25 @@ final class MultiWindowLayoutUITests: XCTestCase {
         let region = app.buttons["multiLayoutRegion-0"]
         XCTAssertTrue(region.waitForExistence(timeout: 5))
         region.click()
-        let picker = app.descendants(matching: .any)["multiLayoutWindowPicker"].firstMatch
+        // The accessibility group's frame includes descendants outside the visible picker.
+        // The search field stays inside the picker and provides a stable horizontal reference.
+        let search = app.textFields["multiLayoutWindowSearch"]
         let preview = app.descendants(matching: .any)["multiLayoutWindowPreview"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 3))
-        let pickerFrame = picker.frame
+        XCTAssertTrue(search.exists)
+        let searchFrame = search.frame
         let image = app.descendants(matching: .any)["multiLayoutWindowPreviewImage"].firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 3))
         XCTAssertEqual(image.frame.width / image.frame.height, 4.0 / 3.0, accuracy: 0.02)
         XCTAssertLessThanOrEqual(image.frame.width, 320)
         XCTAssertLessThanOrEqual(image.frame.height, 240)
-        XCTAssertGreaterThan(preview.frame.minX, picker.frame.maxX)
+        XCTAssertGreaterThan(image.frame.minX, searchFrame.maxX)
         let original = preview.frame
         app.buttons["multiLayoutWindow-1"].hover()
         let second = NSPredicate(format: "label CONTAINS %@", "示例窗口 2")
         expectation(for: second, evaluatedWith: preview)
         waitForExpectations(timeout: 3)
-        XCTAssertEqual(picker.frame, pickerFrame)
+        XCTAssertEqual(search.frame, searchFrame)
         XCTAssertEqual(preview.frame.minX, original.minX, accuracy: 1)
         XCTAssertEqual(image.frame.width / image.frame.height, 9.0 / 16.0, accuracy: 0.02)
         keepScreenshot("window-preview-portrait", in: app)
@@ -131,26 +134,25 @@ final class MultiWindowLayoutUITests: XCTestCase {
         let third = NSPredicate(format: "label CONTAINS %@", "示例窗口 3")
         expectation(for: third, evaluatedWith: preview)
         waitForExpectations(timeout: 3)
-        XCTAssertEqual(picker.frame, pickerFrame)
+        XCTAssertEqual(search.frame, searchFrame)
         XCTAssertEqual(preview.frame.minX, original.minX, accuracy: 1)
         XCTAssertEqual(image.frame.width / image.frame.height, 4.0 / 3.0, accuracy: 0.02)
         keepScreenshot("window-preview-landscape", in: app)
         app.buttons["multiLayoutRefreshWindows"].click()
         XCTAssertTrue(preview.exists)
-        let search = app.textFields["multiLayoutWindowSearch"]
         search.click()
         search.typeText("示例窗口 8")
         let eighth = NSPredicate(format: "label CONTAINS %@", "示例窗口 8")
         expectation(for: eighth, evaluatedWith: preview)
         waitForExpectations(timeout: 3)
-        XCTAssertEqual(picker.frame, pickerFrame)
+        XCTAssertEqual(search.frame, searchFrame)
         XCTAssertEqual(preview.frame.minX, original.minX, accuracy: 1)
         XCTAssertEqual(image.frame.width / image.frame.height, 9.0 / 16.0, accuracy: 0.02)
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertFalse(preview.exists)
         app.buttons["multiLayoutRegion-1"].click()
         XCTAssertTrue(preview.waitForExistence(timeout: 3))
-        XCTAssertLessThan(preview.frame.maxX, picker.frame.minX, "The preview should use the left side near the right screen edge")
+        XCTAssertLessThan(image.frame.maxX, search.frame.minX, "The preview should use the left side near the right screen edge")
         keepScreenshot("window-preview-left-side", in: app)
     }
 
@@ -201,7 +203,6 @@ final class MultiWindowLayoutUITests: XCTestCase {
         for edge in ["left", "top", "right", "bottom"] {
             let button = revealSplit(region: 1, edge: edge, in: app)
             XCTAssertEqual(splitButtons(app).count, 1)
-            XCTAssertTrue(button.isHittable)
             if edge == "left" {
                 keepScreenshot("rounded-button-nearby", in: app)
                 button.hover()
@@ -209,7 +210,14 @@ final class MultiWindowLayoutUITests: XCTestCase {
                 keepScreenshot("rounded-button-highlighted", in: app)
             }
             app.buttons["multiLayoutRegion-1"].hover()
+            XCTAssertTrue(button.waitForNonExistence(timeout: 2))
             XCTAssertEqual(splitButtons(app).count, 0)
+
+            // Verify the control responds to a click and splits the region.
+            revealSplit(region: 1, edge: edge, in: app).click()
+            XCTAssertTrue(app.buttons["multiLayoutRegion-2"].waitForExistence(timeout: 2))
+            app.buttons["multiLayoutReset"].click()
+            XCTAssertTrue(app.buttons["multiLayoutRegion-2"].waitForNonExistence(timeout: 2))
         }
     }
 
